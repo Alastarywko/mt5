@@ -15,17 +15,39 @@ enum ENUM_SETKA_DIR
 };
 
 input double          InpInitialLot    = 1.0;   // Початковий лот
+input int             InpRepeatLots    = 1;     // Повторів кожного лота (2 → 1,1,2,2,3,3…)
+input double          InpMaxLot        = 0;     // Макс. лот (0 = без обмеження)
+input int             InpTP    = 100;  // Пунктів профіта
 input ENUM_SETKA_DIR  InpDirection     = SETKA_BUY;  // Напрямок
 input int             InpMaxOrders     = 0;    // Макс. ордерів (0 = без обмеження)
 input int             InpStepPoints    = 100;  // Пунктів проти попереднього входу до наступного ордера
 input double          InpProfitLotK    = 0.1;  // Поріг: множник до суми лотів (перший)
 input double          InpProfitCloseK  = 2.0;  // Поріг: додатковий множник (другий)
 input bool            InpAutoClose     = false; // Автозакриття сесії за прибутком (умова вище)
+input bool            InpTotalProfitOn = false; // Закриття всіх по сумарному прибутку: вкл/викл
+input double          InpTotalProfit   = 2.0;   // Сумарний прибуток для закриття ($)
+input int             InpWithdrawDays  = 14;    // [Тест] Знімати прибуток кожні N днів
+input double          InpDD_A          = 8.0;   // [Тест] Просадка від старту → -2 (%)
+input double          InpDD_B          = 4.0;   // [Тест] Денна просадка від рівня дня → -1 (%)
 input ulong           InpMagic         = 202620;     // Magic number
 
 CTrade trade;
 ulong  g_session_tickets[];
 double g_last_grid_entry_price = 0;
+
+ENUM_SETKA_DIR g_direction = SETKA_BUY;   // runtime напрямок (кнопка перемикає), init з InpDirection
+const string BTN_REVERSE = "Setka_BtnReverse";
+const string BTN_CLOSE   = "Setka_BtnClose";
+
+// [Бектест] емуляція зняття коштів + трекінг просадки для OnTester
+bool     g_isTester         = false;
+double   g_initialBalance   = 0;
+double   g_dailyLevel       = 0;
+int      g_lastDayNum       = -1;
+datetime g_nextWithdrawTime = 0;
+double   g_totalWithdrawn   = 0;
+bool     g_breach8          = false;   // просадка > A від старту
+bool     g_breach4          = false;   // денна просадка > Б
 
 //+------------------------------------------------------------------+
 ENUM_ORDER_TYPE_FILLING DetectFilling()
@@ -39,8 +61,8 @@ ENUM_ORDER_TYPE_FILLING DetectFilling()
 //+------------------------------------------------------------------+
 bool SetkaDirectionOk(const long pos_type)
 {
-   if(InpDirection == SETKA_BUY && pos_type == POSITION_TYPE_BUY)  return true;
-   if(InpDirection == SETKA_SELL && pos_type == POSITION_TYPE_SELL) return true;
+   if(g_direction == SETKA_BUY && pos_type == POSITION_TYPE_BUY)  return true;
+   if(g_direction == SETKA_SELL && pos_type == POSITION_TYPE_SELL) return true;
    return false;
 }
 
@@ -197,6 +219,36 @@ void CheckSessionProfitAndClose()
 }
 
 //+------------------------------------------------------------------+
+// Закриває ВСІ позиції експерта, коли сумарний плаваючий профіт ≥ поріг.
+void CheckTotalProfitAndClose()
+{
+   if(!InpTotalProfitOn)
+      return;
+
+   double sum_profit = 0;
+   int    cnt = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      sum_profit += PositionGetDouble(POSITION_PROFIT) + PositionGetDouble(POSITION_SWAP);
+      cnt++;
+   }
+
+   if(cnt == 0)
+      return;
+
+   if(sum_profit >= InpTotalProfit)
+   {
+      PrintFormat("setka: TOTAL PROFIT close — profit=%.2f >= %.2f (%d поз.)",
+                  sum_profit, InpTotalProfit, cnt);
+      CloseAllExpertPositions();
+   }
+}
+
+//+------------------------------------------------------------------+
 int VolumeDecimalsFromStep(const double step)
 {
    if(step <= 0.0)
@@ -219,8 +271,15 @@ double LotForNextOrder()
    double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
    int    n    = CountPositionsForSetka();
 
-   // Початковий×1, ×2, ×3… → 10,20,30,40… або 100,200,300…
-   double vol = InpInitialLot * (double)(n + 1);
+   // Множник з повторами: R=1 →1,2,3..  R=2 →1,1,2,2..  R=3 →1,1,1,2,2,2..
+   int    rep  = InpRepeatLots < 1 ? 1 : InpRepeatLots;
+   int    mult = (n / rep) + 1;
+   double vol  = InpInitialLot * (double)mult;
+
+   // Стеля лота (лише якщо > 0): далі лот не росте
+   if(InpMaxLot > 0.0 && vol > InpMaxLot)
+      vol = InpMaxLot;
+
    vol = MathMax(vol, vmin);
    vol = MathMin(vol, vmax);
    vol = MathFloor(vol / step) * step;
@@ -241,17 +300,18 @@ void OpenSetkaOrder()
 
    double vol = LotForNextOrder();
    double sl  = 0.0;
-   double tp  = 0.0;
 
    bool ok = false;
-   if(InpDirection == SETKA_BUY)
+   if(g_direction == SETKA_BUY)
    {
       double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+      double tp = ask + InpTP * _Point;
       ok = trade.Buy(vol, _Symbol, ask, sl, tp, "setka");
    }
    else
    {
       double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+      double tp = bid - InpTP * _Point;
       ok = trade.Sell(vol, _Symbol, bid, sl, tp, "setka");
    }
 
@@ -265,7 +325,7 @@ void OpenSetkaOrder()
       SyncLastEntryFromPositions();
       PrintFormat("setka: OK lot=%.2f (#%d) dir=%s сесія=%d last=%.5f",
                   vol, CountPositionsForSetka(),
-                  InpDirection == SETKA_BUY ? "BUY" : "SELL",
+                  g_direction == SETKA_BUY ? "BUY" : "SELL",
                   ArraySize(g_session_tickets),
                   g_last_grid_entry_price);
    }
@@ -292,7 +352,7 @@ void TryOpenNextByPriceStep()
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
 
-   if(InpDirection == SETKA_BUY)
+   if(g_direction == SETKA_BUY)
    {
       if(bid > g_last_grid_entry_price - dist)
          return;
@@ -307,17 +367,106 @@ void TryOpenNextByPriceStep()
 }
 
 //+------------------------------------------------------------------+
+void CreateButton(const string name, int xDist, int yDist, int xSize, int ySize)
+{
+   if(ObjectFind(0, name) < 0)
+      ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_LOWER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, xDist);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, yDist);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, xSize);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, ySize);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clrWhite);
+   ObjectSetString(0, name,  OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
+   ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, clrBlack);
+   ObjectSetInteger(0, name, OBJPROP_BACK, false);
+   ObjectSetInteger(0, name, OBJPROP_STATE, false);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+}
+
+//+------------------------------------------------------------------+
+void UpdateButtons()
+{
+   bool isBuy = (g_direction == SETKA_BUY);
+   ObjectSetString(0, BTN_REVERSE, OBJPROP_TEXT, isBuy ? "DIR: BUY" : "DIR: SELL");
+   ObjectSetInteger(0, BTN_REVERSE, OBJPROP_BGCOLOR, isBuy ? clrDodgerBlue : clrOrangeRed);
+
+   ObjectSetString(0, BTN_CLOSE, OBJPROP_TEXT, "CLOSE ALL");
+   ObjectSetInteger(0, BTN_CLOSE, OBJPROP_BGCOLOR, clrFireBrick);
+   ChartRedraw(0);
+}
+
+//+------------------------------------------------------------------+
+// Закриває ВСІ позиції цього експерта (magic+symbol), будь-який напрямок.
+void CloseAllExpertPositions()
+{
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(!trade.PositionClose(ticket))
+         PrintFormat("setka: CLOSE ALL fail ticket=%s %d %s",
+                     IntegerToString((long)ticket), trade.ResultRetcode(), trade.ResultComment());
+   }
+   ArrayResize(g_session_tickets, 0);
+   g_last_grid_entry_price = 0;
+}
+
+//+------------------------------------------------------------------+
+void OnChartEvent(const int id, const long &lparam,
+                  const double &dparam, const string &sparam)
+{
+   if(id != CHARTEVENT_OBJECT_CLICK)
+      return;
+
+   if(sparam == BTN_REVERSE)
+   {
+      // Варіант 3: старі позиції лишаються, нові ордери — у зворотний бік.
+      g_direction = (g_direction == SETKA_BUY) ? SETKA_SELL : SETKA_BUY;
+      PrintFormat("setka: напрямок змінено -> %s", (g_direction == SETKA_BUY ? "BUY" : "SELL"));
+      ObjectSetInteger(0, BTN_REVERSE, OBJPROP_STATE, false);
+      UpdateButtons();
+   }
+   else if(sparam == BTN_CLOSE)
+   {
+      CloseAllExpertPositions();
+      Print("setka: CLOSE ALL — усі позиції експерта закрито");
+      ObjectSetInteger(0, BTN_CLOSE, OBJPROP_STATE, false);
+   }
+}
+
+//+------------------------------------------------------------------+
 int OnInit()
 {
    trade.SetExpertMagicNumber(InpMagic);
    trade.SetDeviationInPoints(20);
    trade.SetTypeFilling(DetectFilling());
 
+   g_direction = InpDirection;
+
+   g_isTester         = (bool)MQLInfoInteger(MQL_TESTER);
+   g_initialBalance   = AccountInfoDouble(ACCOUNT_BALANCE);
+   g_dailyLevel       = g_initialBalance;
+   g_lastDayNum       = -1;
+   g_nextWithdrawTime = 0;
+   g_totalWithdrawn   = 0;
+   g_breach8          = false;
+   g_breach4          = false;
+
+   CreateButton(BTN_REVERSE, 290, 30, 110, 26);
+   CreateButton(BTN_CLOSE,   175, 30, 110, 26);
+   UpdateButtons();
+
    ArrayResize(g_session_tickets, 0);
    SyncLastEntryFromPositions();
 
    Print("setka: крок ", (InpStepPoints < 1 ? 1 : InpStepPoints), " пунктів проти останнього входу, lot0=",
-         InpInitialLot, ", dir=", (InpDirection == SETKA_BUY ? "BUY" : "SELL"),
+         InpInitialLot, ", repeat=", (InpRepeatLots < 1 ? 1 : InpRepeatLots),
+         ", maxlot=", (InpMaxLot > 0 ? DoubleToString(InpMaxLot, 2) : "∞"),
+         ", dir=", (g_direction == SETKA_BUY ? "BUY" : "SELL"),
          ", max=", (InpMaxOrders > 0 ? IntegerToString(InpMaxOrders) : "∞"),
          ", автозакриття=", (InpAutoClose ? "увімкн." : "вимкн."),
          (InpAutoClose ? ", close if profit ≥ sum(lots)×" + DoubleToString(InpProfitLotK, 4) + "×" + DoubleToString(InpProfitCloseK, 4) : ""));
@@ -327,12 +476,75 @@ int OnInit()
 //+------------------------------------------------------------------+
 void OnDeinit(const int reason)
 {
+   ObjectDelete(0, BTN_REVERSE);
+   ObjectDelete(0, BTN_CLOSE);
+}
+
+//+------------------------------------------------------------------+
+// [Бектест] Зняття прибутку кожні N днів (до початкового рівня) +
+// трекінг просадки для OnTester. Працює ЛИШЕ в тестері.
+void TesterEmulation()
+{
+   if(!g_isTester)
+      return;
+
+   datetime now = TimeCurrent();
+   double   eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   double   bal = AccountInfoDouble(ACCOUNT_BALANCE);
+
+   if(g_initialBalance <= 0.0)
+      g_initialBalance = bal;
+   if(g_nextWithdrawTime == 0)
+      g_nextWithdrawTime = now + (long)InpWithdrawDays * 86400;
+
+   // новий день → денний рівень (еквіті на старті дня)
+   int dayNum = (int)(now / 86400);
+   if(dayNum != g_lastDayNum)
+   {
+      g_lastDayNum = dayNum;
+      g_dailyLevel = eq;
+   }
+
+   // a) просадка від початкового балансу → прапор -2
+   if(eq < g_initialBalance * (1.0 - InpDD_A / 100.0))
+      g_breach8 = true;
+
+   // b) денна просадка від рівня дня → прапор -1
+   if(g_dailyLevel > 0.0 && eq < g_dailyLevel * (1.0 - InpDD_B / 100.0))
+      g_breach4 = true;
+
+   // зняття прибутку кожні N днів — до початкового рівня
+   if(now >= g_nextWithdrawTime)
+   {
+      double amt = bal - g_initialBalance;
+      if(amt > 0.0 && TesterWithdrawal(amt))
+         g_totalWithdrawn += amt;
+      g_nextWithdrawTime += (long)InpWithdrawDays * 86400;
+   }
+}
+
+//+------------------------------------------------------------------+
+double OnTester()
+{
+   double result;
+   if(g_breach8)
+      result = -2.0;
+   else if(g_breach4)
+      result = -1.0;
+   else
+      result = g_totalWithdrawn;
+
+   PrintFormat("setka OnTester: result=%.2f (breach8=%d breach4=%d withdrawn=%.2f)",
+               result, (int)g_breach8, (int)g_breach4, g_totalWithdrawn);
+   return result;
 }
 
 //+------------------------------------------------------------------+
 void OnTick()
 {
+   TesterEmulation();
    CheckSessionProfitAndClose();
+   CheckTotalProfitAndClose();
    TryOpenNextByPriceStep();
 }
 

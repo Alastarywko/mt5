@@ -39,7 +39,7 @@ int              InpATRPeriod   = 20;             // ATR період
 double           InpSpikeATR    = 2;            // Pin Bar: мін. розмір в ATR
  ENUM_TIMEFRAMES  InpHTF         = PERIOD_CURRENT; // Старший ТФ (Current = авто)
 input int              InpCooldown    = 7;              // Мін. барів між сигналами
-bool             InpTrendFilter = false;          // Тренд фільтр (блок контр-тренд)
+input bool       InpTrendFilter = false;          // Тренд фільтр (блок контр-тренд)
 
 //═══════════════════════════════════════════════════════════════
 // МЕТОД 5: RSI ДИВЕРГЕНЦІЯ
@@ -57,9 +57,9 @@ input double           InpVolMin      = 0.7;            // ── Об'єм: м�
 //═══════════════════════════════════════════════════════════════
 // ФІЛЬТР 2: ADX (блокує контр-тренд при сильному тренді)
 //═══════════════════════════════════════════════════════════════
-bool                   InpADXEnabled  = false;
-int                    InpADXPeriod   = 14;
-double                 InpADXLevel    = 30.0;
+input bool                   InpADXEnabled  = false;
+input int                    InpADXPeriod   = 14;
+input double                 InpADXLevel    = 30.0;
 
 //═══════════════════════════════════════════════════════════════
 // ФІЛЬТР 3: BOLLINGER BANDS (сигнал тільки біля крайніх зон)
@@ -73,9 +73,9 @@ input double                 InpBBSellAbove = 0.65;
 //═══════════════════════════════════════════════════════════════
 // ФІЛЬТР 4: СВИНГ (сигнал тільки біля екстремумів)
 //═══════════════════════════════════════════════════════════════
-bool             InpSwingEnabled = true;          // ── Свинг: вкл/викл
-int              InpSwingBars    = 15;            // ── Свинг: вікно пошуку
-double           InpSwingATR     = 1.5;           // ── Свинг: толеранс в ATR
+input bool             InpSwingEnabled = true;          // ── Свинг: вкл/викл
+input int              InpSwingBars    = 15;            // ── Свинг: вікно пошуку
+input double           InpSwingATR     = 1.5;           // ── Свинг: толеранс в ATR
 
 //═══════════════════════════════════════════════════════════════
 // ФІЛЬТР ЗА ТРЕНДОМ (тільки в напрямку тренду або у флеті)
@@ -83,6 +83,34 @@ double           InpSwingATR     = 1.5;           // ── Свинг: толе
 input bool             InpTrendOnly   = false;          // ── За трендом: вкл/викл
 input int              InpTrendEMAPer = 100;            // ── За трендом: EMA період
 input double           InpTrendFlat   = 2.0;            // ── За трендом: флет зона (ATR множник)
+
+//═══════════════════════════════════════════════════════════════
+// ФІЛЬТР ВЕЛИКОГО ІМПУЛЬСУ (сигнал тільки після різкого руху)
+//═══════════════════════════════════════════════════════════════
+input bool             InpImpulseEnabled = false;       // ── Імпульс фільтр: вкл/викл
+input int              InpImpulseBars    = 60;          // ── Імпульс: вікно барів
+input int              InpImpulsePoints  = 3000;        // ── Імпульс: мін. рух (пунктів)
+
+//═══════════════════════════════════════════════════════════════
+// ФІЛЬТР MACD (12-26-9) — пороги по головній лінії MACD
+//═══════════════════════════════════════════════════════════════
+input bool             InpMACDEnabled = false;          // ── MACD: вкл/викл
+input double           InpMACDA       = 0.0;            // ── MACD: поріг A (+) — SELL якщо MACD > A
+input double           InpMACDB       = 0.0;            // ── MACD: поріг Б (-) — BUY якщо MACD < Б
+
+//═══════════════════════════════════════════════════════════════
+// ФІЛЬТР RSI — пороги по значенню RSI (14)
+//═══════════════════════════════════════════════════════════════
+input bool             InpRSIFiltEnabled = false;       // ── RSI-фільтр: вкл/викл
+input double           InpRSIA           = 50.0;        // ── RSI: поріг A — SELL якщо RSI > A
+input double           InpRSIB           = 50.0;        // ── RSI: поріг Б — BUY якщо RSI < Б
+
+//═══════════════════════════════════════════════════════════════
+// RSI MIXED ARROWS — додає НОВІ метки за RSI (не фільтрує існуючі)
+//═══════════════════════════════════════════════════════════════
+input bool             InpRSIMixEnabled = false;        // ── RSI Mixed Arrows: вкл/викл
+input double           InpRSIMixA       = 70.0;         // ── RSI Mixed: A — SELL якщо RSI > A
+input double           InpRSIMixB       = 30.0;         // ── RSI Mixed: Б — BUY якщо RSI < Б
 
 //═══════════════════════════════════════════════════════════════
 // АЛЕРТИ
@@ -116,7 +144,7 @@ double StrongBuyBuf[], StrongSellBuf[];
 double BuyClrBuf[], SellClrBuf[];
 double StrongBuyClrBuf[], StrongSellClrBuf[];
 
-int hEmaFast, hEmaSlow, hATR, hADX, hBB, hRSI;
+int hEmaFast, hEmaSlow, hATR, hADX, hBB, hRSI, hMACD;
 int hHTFEmaFast, hHTFEmaSlow;
 ENUM_TIMEFRAMES htfPeriod;
 datetime lastAlertTime;
@@ -131,6 +159,9 @@ const int SQZ_LOOKBACK  = 6;
 const int DIV_SW        = 3;
 const int MAX_SPREAD    = 70;
 const int RSI_PERIOD    = 14;
+const int MACD_FAST     = 12;
+const int MACD_SLOW     = 26;
+const int MACD_SIGNAL   = 9;
 const string g_statPfx  = "MtkSt_";
 const string g_curPfx   = "MtkCur_";
 const string g_pageBtnMain = "MtkPageMain";
@@ -209,10 +240,12 @@ int OnInit()
    hADX        = iADX(_Symbol, _Period,   InpADXPeriod);
    hBB         = iBands(_Symbol, _Period,  InpBBPeriod, 0, InpBBDeviation, PRICE_CLOSE);
    hRSI        = iRSI(_Symbol, _Period,   RSI_PERIOD, PRICE_CLOSE);
+   hMACD       = iMACD(_Symbol, _Period,  MACD_FAST, MACD_SLOW, MACD_SIGNAL, PRICE_CLOSE);
 
    if(hEmaFast == INVALID_HANDLE || hEmaSlow == INVALID_HANDLE ||
       hATR == INVALID_HANDLE     || hADX == INVALID_HANDLE     ||
       hBB  == INVALID_HANDLE     || hRSI == INVALID_HANDLE     ||
+      hMACD == INVALID_HANDLE    ||
       hHTFEmaFast == INVALID_HANDLE || hHTFEmaSlow == INVALID_HANDLE)
    {
       Print("Metka: помилка створення хендлів");
@@ -258,6 +291,7 @@ void OnDeinit(const int reason)
    IndicatorRelease(hADX);
    IndicatorRelease(hBB);
    IndicatorRelease(hRSI);
+   IndicatorRelease(hMACD);
 }
 
 //+------------------------------------------------------------------+
@@ -403,6 +437,9 @@ void OnTimer()
 
    double rsi[];
    if(CopyBuffer(hRSI, 0, 0, bars, rsi) <= 0) return;
+
+   double macd[];
+   if(CopyBuffer(hMACD, 0, 0, bars, macd) <= 0) return;
 
    //--- HTF
    int htfBars = iBars(_Symbol, htfPeriod);
@@ -591,6 +628,22 @@ void OnTimer()
          if(h[i] < highestHigh - atrArr[i] * InpSwingATR)
             preSell = false;
       }
+   }
+   if(!preBuy && !preSell) return;
+
+   //--- Фільтр MACD
+   if(InpMACDEnabled)
+   {
+      if(preBuy  && macd[i] >= InpMACDB) preBuy  = false;
+      if(preSell && macd[i] <= InpMACDA) preSell = false;
+   }
+   if(!preBuy && !preSell) return;
+
+   //--- Фільтр RSI
+   if(InpRSIFiltEnabled)
+   {
+      if(preBuy  && rsi[i] >= InpRSIB) preBuy  = false;
+      if(preSell && rsi[i] <= InpRSIA) preSell = false;
    }
    if(!preBuy && !preSell) return;
 
@@ -1631,7 +1684,7 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    DrawStatLabel(g_statPfx + "SHH", "──── SELL BY HOUR ────", clrOrangeRed, ry,
                  CORNER_RIGHT_UPPER, 8, rxSell);
    ry += 16;
-   string hdrDD2 = StringFormat("hr       hit/tot  win%%  [max] {%d%%}  profit", InpStatPct);
+   string hdrDD2 = StringFormat("hr       hit/tot  win%%  [max] {%d%%}", InpStatPct);
    DrawStatLabel(g_statPfx + "BHD", hdrDD2, clrGray, ry,
                  CORNER_RIGHT_UPPER, 7, rxBuy);
    DrawStatLabel(g_statPfx + "SHD", hdrDD2, clrGray, ry,
@@ -1641,14 +1694,13 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    for(int r = 0; r < 24; r++)
    {
       int bp70 = CalcP85(ddVals, ddHrs, ddDirs, ddSesses, ddCount, r, 1, -1);
-      int bProf = hourBuyTotal[r] > 0 ? CalcProfit(hourBuyHit[r], hourBuyTotal[r], bp70) : 0;
       color bc = (hourBuyTotal[r] > 0 && hourBuyHit[r] == hourBuyTotal[r]) ? clrGreen : clrBlack;
       if(hourBuyTotal[r] > 0)
          DrawStatLabel(g_statPfx + "BH" + IntegerToString(r),
-            StringFormat("%dh-%dh  %2d/%-3d %4.0f%%  [%4d] {%4d}  %5d",
+            StringFormat("%dh-%dh  %2d/%-3d %4.0f%%  [%4d] {%4d}",
                r, (r + 1) % 24, hourBuyHit[r], hourBuyTotal[r],
                100.0 * hourBuyHit[r] / hourBuyTotal[r],
-               hourBuyDD[r], bp70, bProf),
+               hourBuyDD[r], bp70),
             bc, ry, CORNER_RIGHT_UPPER, 8, rxBuy);
       else
          DrawStatLabel(g_statPfx + "BH" + IntegerToString(r),
@@ -1656,14 +1708,13 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
             clrGray, ry, CORNER_RIGHT_UPPER, 8, rxBuy);
 
       int sp70s = CalcP85(ddVals, ddHrs, ddDirs, ddSesses, ddCount, r, -1, -1);
-      int sProf2 = hourSellTotal[r] > 0 ? CalcProfit(hourSellHit[r], hourSellTotal[r], sp70s) : 0;
       color sc = (hourSellTotal[r] > 0 && hourSellHit[r] == hourSellTotal[r]) ? clrGreen : clrBlack;
       if(hourSellTotal[r] > 0)
          DrawStatLabel(g_statPfx + "SH" + IntegerToString(r),
-            StringFormat("%dh-%dh  %2d/%-3d %4.0f%%  [%4d] {%4d}  %5d",
+            StringFormat("%dh-%dh  %2d/%-3d %4.0f%%  [%4d] {%4d}",
                r, (r + 1) % 24, hourSellHit[r], hourSellTotal[r],
                100.0 * hourSellHit[r] / hourSellTotal[r],
-               hourSellDD[r], sp70s, sProf2),
+               hourSellDD[r], sp70s),
             sc, ry, CORNER_RIGHT_UPPER, 8, rxSell);
       else
          DrawStatLabel(g_statPfx + "SH" + IntegerToString(r),
@@ -2229,6 +2280,9 @@ int OnCalculate(const int rates_total,
    double rsi[];
    if(CopyBuffer(hRSI, 0, 0, rates_total, rsi) <= 0) return(0);
 
+   double macd[];
+   if(CopyBuffer(hMACD, 0, 0, rates_total, macd) <= 0) return(0);
+
    //--- HTF
    int htfBars = iBars(_Symbol, htfPeriod);
    if(htfBars <= InpSlowPeriod + 1)
@@ -2511,6 +2565,30 @@ int OnCalculate(const int rates_total,
          continue;
 
       //============================================================
+      // ФІЛЬТР MACD (12-26-9): BUY якщо MACD < Б, SELL якщо MACD > A
+      //============================================================
+      if(InpMACDEnabled)
+      {
+         if(buySignal  && macd[i] >= InpMACDB) buySignal  = false;
+         if(sellSignal && macd[i] <= InpMACDA) sellSignal = false;
+      }
+
+      if(!buySignal && !sellSignal)
+         continue;
+
+      //============================================================
+      // ФІЛЬТР RSI: BUY якщо RSI < Б, SELL якщо RSI > A
+      //============================================================
+      if(InpRSIFiltEnabled)
+      {
+         if(buySignal  && rsi[i] >= InpRSIB) buySignal  = false;
+         if(sellSignal && rsi[i] <= InpRSIA) sellSignal = false;
+      }
+
+      if(!buySignal && !sellSignal)
+         continue;
+
+      //============================================================
       // СИЛА СИГНАЛУ
       //============================================================
       bool isStrong = false;
@@ -2556,6 +2634,39 @@ int OnCalculate(const int rates_total,
       if(!buySignal && !sellSignal)
          continue;
 
+      //============================================================
+      // ФІЛЬТР ВЕЛИКОГО ІМПУЛЬСУ
+      // BUY: дозволяємо тільки якщо за InpImpulseBars барів ціна
+      //      впала мінімум на InpImpulsePoints пунктів
+      // SELL: дозволяємо тільки якщо за InpImpulseBars барів ціна
+      //       зросла мінімум на InpImpulsePoints пунктів
+      //============================================================
+      if(InpImpulseEnabled)
+      {
+         double impulseDist = InpImpulsePoints * _Point;
+         int    lookFrom    = MathMax(0, i - InpImpulseBars);
+
+         if(buySignal)
+         {
+            double highestHigh = high[lookFrom];
+            for(int k = lookFrom + 1; k <= i; k++)
+               if(high[k] > highestHigh) highestHigh = high[k];
+            if(highestHigh - low[i] < impulseDist)
+               buySignal = false;
+         }
+         if(sellSignal)
+         {
+            double lowestLow = low[lookFrom];
+            for(int k = lookFrom + 1; k <= i; k++)
+               if(low[k] < lowestLow) lowestLow = low[k];
+            if(high[i] - lowestLow < impulseDist)
+               sellSignal = false;
+         }
+      }
+
+      if(!buySignal && !sellSignal)
+         continue;
+
       double offset = _Point * 200;
 
       if(buySignal && buyCool)
@@ -2572,6 +2683,41 @@ int OnCalculate(const int rates_total,
             StrongSellBuf[i] = high[i] + offset;
          else
             SellBuf[i] = high[i] + offset;
+      }
+   }
+
+   //============================================================
+   // RSI MIXED ARROWS — додаткове джерело меток (не фільтрує існуючі).
+   // Окремий прохід ПІСЛЯ основної логіки: додає BUY (RSI < Б) /
+   // SELL (RSI > A) лише на вільні бари, зі спейсингом InpCooldown.
+   //============================================================
+   if(InpRSIMixEnabled)
+   {
+      for(int i = start; i <= barLimit; i++)
+      {
+         if(BuyBuf[i] != EMPTY_VALUE || SellBuf[i] != EMPTY_VALUE ||
+            StrongBuyBuf[i] != EMPTY_VALUE || StrongSellBuf[i] != EMPTY_VALUE)
+            continue;
+
+         bool mixBuy  = (rsi[i] < InpRSIMixB);
+         bool mixSell = (rsi[i] > InpRSIMixA);
+         if(!mixBuy && !mixSell)
+            continue;
+
+         bool buyCool = true, sellCool = true;
+         for(int j = 1; j <= InpCooldown && (i - j) >= 0; j++)
+         {
+            if(BuyBuf[i - j] != EMPTY_VALUE || StrongBuyBuf[i - j] != EMPTY_VALUE)
+               buyCool = false;
+            if(SellBuf[i - j] != EMPTY_VALUE || StrongSellBuf[i - j] != EMPTY_VALUE)
+               sellCool = false;
+         }
+
+         double mixOffset = _Point * 200;
+         if(mixBuy && buyCool)
+            BuyBuf[i] = low[i] - mixOffset;
+         else if(mixSell && sellCool)
+            SellBuf[i] = high[i] + mixOffset;
       }
    }
 
