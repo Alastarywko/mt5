@@ -1368,11 +1368,13 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
             for(int d = 0; d < dayCnt2; d++) if(dayKeys[d] == dk) { found = true; break; }
             if(!found) { ArrayResize(dayKeys, dayCnt2+1); dayKeys[dayCnt2++] = dk; }
          }
-         // for each day track intraday P&L curve, find max drawdown within day
+         // Для кожного дня: просадка вимірюється від РІВНЯ НА ПОЧАТОК ДНЯ (cum=0),
+         // а не від піку. Тобто фіксуємо, наскільки cum опускався нижче старту дня.
+         // Збитки — по стопу/історичному MAE (НЕ по поточній ціні).
          for(int d = dayCnt2 - 1; d >= 0; d--)
          {
             int dk = dayKeys[d];
-            double cum = 0, peak = 0;
+            double cum = 0;
             // walk signals chronologically (sigBars stored newest first, so reverse)
             for(int s = sigCount - 1; s >= 1; s--)
             {
@@ -1390,15 +1392,10 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
                   if(InpStatPullback > 0 && mae2 >= InpStatPullback)
                      cum -= InpStatPullback;
                   else
-                  {
-                     double entry2 = open[sigBars[s] + 1];
-                     double cur2 = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-                     double loss2 = sigDirs[s] == 1 ? (entry2 - cur2) / _Point : (cur2 - entry2) / _Point;
-                     cum -= MathMax(0, loss2);
-                  }
+                     cum -= mae2;
                }
-               if(cum > peak) peak = cum;
-               double drawdown = peak - cum;
+               // просадка = наскільки cum нижче старту дня (0); відновлення її не зменшує
+               double drawdown = -cum;
                if(drawdown > 0)
                {
                   double dd = drawdown * ptToUsd / InpDeposit * 100.0;
