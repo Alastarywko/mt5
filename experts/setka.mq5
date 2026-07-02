@@ -3,8 +3,8 @@
 //|   Сітка: наступний ордер, коли ціна пройшла N пунктів проти попереднього входу |
 //+------------------------------------------------------------------+
 #property copyright "2026"
-#property version   "1.07"
-#property description "Лот: початковий×1,×2,×3… Крок у пунктах, max, авто-close сесії"
+#property version   "1.08"
+#property description "Лот: початковий×1,×2,×3… Крок у пунктах (+фібо), max, авто-close сесії"
 
 #include <Trade\Trade.mqh>
 
@@ -21,6 +21,8 @@ input int             InpTP    = 100;  // Пунктів профіта
 input ENUM_SETKA_DIR  InpDirection     = SETKA_BUY;  // Напрямок
 input int             InpMaxOrders     = 0;    // Макс. ордерів (0 = без обмеження)
 input int             InpStepPoints    = 100;  // Пунктів проти попереднього входу до наступного ордера
+input bool            InpFiboGrid          = false; // Фібо-сітка кроку: крок ×Фібоначчі (1,1,2,3,5,8…)
+input bool            InpFiboStepByRepeat  = false; // Фібо-крок тримається InpRepeatLots ордерів (1,1,2,2,3,3…)
 input double          InpProfitLotK    = 0.1;  // Поріг: множник до суми лотів (перший)
 input double          InpProfitCloseK  = 2.0;  // Поріг: додатковий множник (другий)
 input bool            InpAutoClose     = false; // Автозакриття сесії за прибутком (умова вище)
@@ -332,6 +334,33 @@ void OpenSetkaOrder()
 }
 
 //+------------------------------------------------------------------+
+// k-те число Фібоначчі (1-based): 1,1,2,3,5,8,13,21…
+double FibAt(const int k)
+{
+   if(k <= 2) return 1.0;
+   double a = 1.0, b = 1.0, c = 1.0;
+   for(int i = 3; i <= k; i++) { c = a + b; a = b; b = c; }
+   return c;
+}
+
+//+------------------------------------------------------------------+
+// Множник фібо-кроку, коли вже відкрито cnt позицій (cnt >= 1):
+//   звичайно            → 1,1,2,3,5,8…  (фібо щоордера)
+//   InpFiboStepByRepeat → кожне число тримається InpRepeatLots кроків (rep=2: 1,1,2,2,3,3,5,5…)
+double FiboStepMult(const int cnt)
+{
+   int idx;
+   if(InpFiboStepByRepeat)
+   {
+      int rep = InpRepeatLots < 1 ? 1 : InpRepeatLots;
+      idx = (cnt - 1) / rep + 2;
+   }
+   else
+      idx = cnt;
+   return FibAt(idx);
+}
+
+//+------------------------------------------------------------------+
 void TryOpenNextByPriceStep()
 {
    SyncLastEntryFromPositions();
@@ -340,14 +369,15 @@ void TryOpenNextByPriceStep()
    if(InpMaxOrders > 0 && cnt >= InpMaxOrders)
       return;
 
-   int    nPts = InpStepPoints < 1 ? 1 : InpStepPoints;
-   double dist = (double)nPts * _Point;
-
    if(cnt == 0)
    {
       OpenSetkaOrder();
       return;
    }
+
+   int    nPts = InpStepPoints < 1 ? 1 : InpStepPoints;
+   double mult = InpFiboGrid ? FiboStepMult(cnt) : 1.0;
+   double dist = (double)nPts * mult * _Point;
 
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
@@ -470,6 +500,11 @@ int OnInit()
          ", max=", (InpMaxOrders > 0 ? IntegerToString(InpMaxOrders) : "∞"),
          ", автозакриття=", (InpAutoClose ? "увімкн." : "вимкн."),
          (InpAutoClose ? ", close if profit ≥ sum(lots)×" + DoubleToString(InpProfitLotK, 4) + "×" + DoubleToString(InpProfitCloseK, 4) : ""));
+
+   if(InpFiboGrid)
+      Print("setka: ФІБО-сітка кроку увімкнена — ",
+            (InpFiboStepByRepeat ? "крок тримається InpRepeatLots ордерів (1,1,2,2,3,3…)" : "фібо щоордера (1,1,2,3,5,8…)"));
+
    return INIT_SUCCEEDED;
 }
 
