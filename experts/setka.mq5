@@ -40,6 +40,11 @@ double g_last_grid_entry_price = 0;
 ENUM_SETKA_DIR g_direction = SETKA_BUY;   // runtime напрямок (кнопка перемикає), init з InpDirection
 const string BTN_REVERSE = "Setka_BtnReverse";
 const string BTN_CLOSE   = "Setka_BtnClose";
+const string LBL_DD      = "Setka_LblDD";
+
+// лічильник макс. просадки по еквіті за сесію (абс. валюта), скид на рестарті
+double   g_equityPeak       = 0;
+double   g_maxEquityDD      = 0;
 
 // [Бектест] емуляція зняття коштів + трекінг просадки для OnTester
 bool     g_isTester         = false;
@@ -401,14 +406,14 @@ void CreateButton(const string name, int xDist, int yDist, int xSize, int ySize)
 {
    if(ObjectFind(0, name) < 0)
       ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0);
-   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_RIGHT_LOWER);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_LOWER);
    ObjectSetInteger(0, name, OBJPROP_XDISTANCE, xDist);
    ObjectSetInteger(0, name, OBJPROP_YDISTANCE, yDist);
    ObjectSetInteger(0, name, OBJPROP_XSIZE, xSize);
    ObjectSetInteger(0, name, OBJPROP_YSIZE, ySize);
    ObjectSetInteger(0, name, OBJPROP_COLOR, clrWhite);
    ObjectSetString(0, name,  OBJPROP_FONT, "Arial Bold");
-   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 8);
    ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, clrBlack);
    ObjectSetInteger(0, name, OBJPROP_BACK, false);
    ObjectSetInteger(0, name, OBJPROP_STATE, false);
@@ -419,12 +424,50 @@ void CreateButton(const string name, int xDist, int yDist, int xSize, int ySize)
 void UpdateButtons()
 {
    bool isBuy = (g_direction == SETKA_BUY);
-   ObjectSetString(0, BTN_REVERSE, OBJPROP_TEXT, isBuy ? "DIR: BUY" : "DIR: SELL");
+   ObjectSetString(0, BTN_REVERSE, OBJPROP_TEXT, isBuy ? "BUY" : "SELL");
    ObjectSetInteger(0, BTN_REVERSE, OBJPROP_BGCOLOR, isBuy ? clrDodgerBlue : clrOrangeRed);
 
-   ObjectSetString(0, BTN_CLOSE, OBJPROP_TEXT, "CLOSE ALL");
+   ObjectSetString(0, BTN_CLOSE, OBJPROP_TEXT, "CLOSE");
    ObjectSetInteger(0, BTN_CLOSE, OBJPROP_BGCOLOR, clrFireBrick);
    ChartRedraw(0);
+}
+
+//+------------------------------------------------------------------+
+void CreateDDLabel()
+{
+   if(ObjectFind(0, LBL_DD) < 0)
+      ObjectCreate(0, LBL_DD, OBJ_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, LBL_DD, OBJPROP_CORNER, CORNER_LEFT_LOWER);
+   ObjectSetInteger(0, LBL_DD, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
+   ObjectSetInteger(0, LBL_DD, OBJPROP_XDISTANCE, 10);
+   ObjectSetInteger(0, LBL_DD, OBJPROP_YDISTANCE, 51);
+   ObjectSetString(0, LBL_DD,  OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(0, LBL_DD, OBJPROP_FONTSIZE, 8);
+   ObjectSetInteger(0, LBL_DD, OBJPROP_COLOR, clrRed);
+   ObjectSetInteger(0, LBL_DD, OBJPROP_SELECTABLE, false);
+}
+
+//+------------------------------------------------------------------+
+void UpdateDDLabel()
+{
+   ObjectSetString(0, LBL_DD, OBJPROP_TEXT,
+      StringFormat("Max DD: %.2f %s", g_maxEquityDD, AccountInfoString(ACCOUNT_CURRENCY)));
+}
+
+//+------------------------------------------------------------------+
+// Макс. просадка по еквіті за сесію (абс. валюта) від піка еквіті.
+void UpdateEquityDD()
+{
+   double eq = AccountInfoDouble(ACCOUNT_EQUITY);
+   if(eq > g_equityPeak)
+      g_equityPeak = eq;
+   double dd = g_equityPeak - eq;
+   if(dd > g_maxEquityDD)
+   {
+      g_maxEquityDD = dd;
+      UpdateDDLabel();
+      ChartRedraw(0);
+   }
 }
 
 //+------------------------------------------------------------------+
@@ -486,9 +529,14 @@ int OnInit()
    g_breach8          = false;
    g_breach4          = false;
 
-   CreateButton(BTN_REVERSE, 290, 30, 110, 26);
-   CreateButton(BTN_CLOSE,   175, 30, 110, 26);
+   g_equityPeak       = AccountInfoDouble(ACCOUNT_EQUITY);
+   g_maxEquityDD      = 0;
+
+   CreateButton(BTN_REVERSE, 10, 30, 66, 19);
+   CreateButton(BTN_CLOSE,   81, 30, 66, 19);
+   CreateDDLabel();
    UpdateButtons();
+   UpdateDDLabel();
 
    ArrayResize(g_session_tickets, 0);
    SyncLastEntryFromPositions();
@@ -513,6 +561,7 @@ void OnDeinit(const int reason)
 {
    ObjectDelete(0, BTN_REVERSE);
    ObjectDelete(0, BTN_CLOSE);
+   ObjectDelete(0, LBL_DD);
 }
 
 //+------------------------------------------------------------------+
@@ -577,6 +626,7 @@ double OnTester()
 //+------------------------------------------------------------------+
 void OnTick()
 {
+   UpdateEquityDD();
    TesterEmulation();
    CheckSessionProfitAndClose();
    CheckTotalProfitAndClose();
