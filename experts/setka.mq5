@@ -41,10 +41,13 @@ ENUM_SETKA_DIR g_direction = SETKA_BUY;   // runtime напрямок (кноп�
 const string BTN_REVERSE = "Setka_BtnReverse";
 const string BTN_CLOSE   = "Setka_BtnClose";
 const string LBL_DD      = "Setka_LblDD";
+const string LBL_DDP     = "Setka_LblDDProfit";
 
-// лічильник макс. просадки по еквіті за сесію (абс. валюта), скид на рестарті
+// лічильники макс. просадки за сесію (абс. валюта), скид на рестарті
 double   g_equityPeak       = 0;
-double   g_maxEquityDD      = 0;
+double   g_maxEquityDD      = 0;   // від піка еквіті
+double   g_sessionStart     = 0;   // еквіті на старті сесії (база)
+double   g_maxDDProfit      = 0;   // просадка від старту (з урахуванням заробленого)
 
 // [Бектест] емуляція зняття коштів + трекінг просадки для OnTester
 bool     g_isTester         = false;
@@ -433,38 +436,54 @@ void UpdateButtons()
 }
 
 //+------------------------------------------------------------------+
+void CreateLbl(const string name, int y, color clr)
+{
+   if(ObjectFind(0, name) < 0)
+      ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0);
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_LOWER);
+   ObjectSetInteger(0, name, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, 10);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetString(0, name,  OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 8);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+}
+
+//+------------------------------------------------------------------+
 void CreateDDLabel()
 {
-   if(ObjectFind(0, LBL_DD) < 0)
-      ObjectCreate(0, LBL_DD, OBJ_LABEL, 0, 0, 0);
-   ObjectSetInteger(0, LBL_DD, OBJPROP_CORNER, CORNER_LEFT_LOWER);
-   ObjectSetInteger(0, LBL_DD, OBJPROP_ANCHOR, ANCHOR_LEFT_LOWER);
-   ObjectSetInteger(0, LBL_DD, OBJPROP_XDISTANCE, 10);
-   ObjectSetInteger(0, LBL_DD, OBJPROP_YDISTANCE, 51);
-   ObjectSetString(0, LBL_DD,  OBJPROP_FONT, "Arial Bold");
-   ObjectSetInteger(0, LBL_DD, OBJPROP_FONTSIZE, 8);
-   ObjectSetInteger(0, LBL_DD, OBJPROP_COLOR, clrRed);
-   ObjectSetInteger(0, LBL_DD, OBJPROP_SELECTABLE, false);
+   CreateLbl(LBL_DD,  51, clrRed);
+   CreateLbl(LBL_DDP, 66, clrRed);
 }
 
 //+------------------------------------------------------------------+
 void UpdateDDLabel()
 {
-   ObjectSetString(0, LBL_DD, OBJPROP_TEXT,
-      StringFormat("Max DD: %.2f %s", g_maxEquityDD, AccountInfoString(ACCOUNT_CURRENCY)));
+   string cur = AccountInfoString(ACCOUNT_CURRENCY);
+   ObjectSetString(0, LBL_DD,  OBJPROP_TEXT,
+      StringFormat("Max DD: %.2f %s", g_maxEquityDD, cur));
+   ObjectSetString(0, LBL_DDP, OBJPROP_TEXT,
+      StringFormat("Max DD profit: %.2f %s", g_maxDDProfit, cur));
 }
 
 //+------------------------------------------------------------------+
-// Макс. просадка по еквіті за сесію (абс. валюта) від піка еквіті.
+// Макс. просадка за сесію: dd — від піка еквіті; ddp — від старту сесії
+// (з урахуванням заробленого). Обидві в абс. валюті.
 void UpdateEquityDD()
 {
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    if(eq > g_equityPeak)
       g_equityPeak = eq;
-   double dd = g_equityPeak - eq;
-   if(dd > g_maxEquityDD)
+
+   double dd  = g_equityPeak  - eq;   // від піка
+   double ddp = g_sessionStart - eq;  // від старту (прибуток амортизує)
+
+   bool changed = false;
+   if(dd  > g_maxEquityDD) { g_maxEquityDD = dd;  changed = true; }
+   if(ddp > g_maxDDProfit) { g_maxDDProfit = ddp; changed = true; }
+   if(changed)
    {
-      g_maxEquityDD = dd;
       UpdateDDLabel();
       ChartRedraw(0);
    }
@@ -531,6 +550,8 @@ int OnInit()
 
    g_equityPeak       = AccountInfoDouble(ACCOUNT_EQUITY);
    g_maxEquityDD      = 0;
+   g_sessionStart     = AccountInfoDouble(ACCOUNT_EQUITY);
+   g_maxDDProfit      = 0;
 
    CreateButton(BTN_REVERSE, 10, 30, 66, 19);
    CreateButton(BTN_CLOSE,   81, 30, 66, 19);
@@ -562,6 +583,7 @@ void OnDeinit(const int reason)
    ObjectDelete(0, BTN_REVERSE);
    ObjectDelete(0, BTN_CLOSE);
    ObjectDelete(0, LBL_DD);
+   ObjectDelete(0, LBL_DDP);
 }
 
 //+------------------------------------------------------------------+
