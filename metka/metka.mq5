@@ -102,8 +102,8 @@ input double           InpMACDB       = 0.0;            // ── MACD: порі
 // ФІЛЬТР RSI — пороги по значенню RSI (14)
 //═══════════════════════════════════════════════════════════════
 input bool             InpRSIFiltEnabled = false;       // ── RSI-фільтр: вкл/викл
-input double           InpRSIA           = 50.0;        // ── RSI: поріг A — SELL якщо RSI > A
-input double           InpRSIB           = 50.0;        // ── RSI: поріг Б — BUY якщо RSI < Б
+input double           InpRSIA           = 55.0;        // ── RSI: поріг A — SELL якщо RSI > A
+input double           InpRSIB           = 45.0;        // ── RSI: поріг Б — BUY якщо RSI < Б
 
 //═══════════════════════════════════════════════════════════════
 // RSI MIXED ARROWS — додає НОВІ метки за RSI (не фільтрує існуючі)
@@ -138,6 +138,18 @@ input string InpLegend1 = "";  // ▶ Основний = профіт за 1 м�
 input string InpLegend2 = "";  // ▶ Sienna = профіт за 1 метку, відкат >= порогу
 input string InpLegend3 = "";  // ▶ Gray = профіт за N меток, відкат < порогу
 input string InpLegend4 = "";  // ▶ Чорний = не дійшла або відкат >= порогу
+
+//═══════════════════════════════════════════════════════════════
+//  ГОДИНИ БЕЗ ТОРГІВЛІ
+//  Порожньо = торгуємо цілу добу. Інакше через кому години або
+//  діапазони: "1-5,13,20-24". Година N = бари N:00–N:59 за часом
+//  сервера; 24 означає 00:00–00:59. Діапазон через північ теж
+//  працює: "22-3" = 22, 23, 00, 01, 02, 03.
+//  У ці години метки не виставляються і пре-сигнал мовчить.
+//═══════════════════════════════════════════════════════════════
+input string InpNoTradeHours = "";  // Години без торгівлі (напр. 1-5,13,20-24)
+
+bool g_noTrade[24];
 
 double BuyBuf[], SellBuf[];
 double StrongBuyBuf[], StrongSellBuf[];
@@ -189,6 +201,82 @@ ENUM_TIMEFRAMES AutoHTF(ENUM_TIMEFRAMES tf)
 }
 
 //+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
+//| Розбір списку годин без торгівлі. Повертає false, якщо рядок      |
+//| містить сміття — тоді індикатор не стартує, щоб користувач не     |
+//| торгував із мовчки проігнорованим фільтром.                       |
+//+------------------------------------------------------------------+
+bool ParseNoTradeHours(const string src)
+{
+   ArrayInitialize(g_noTrade, false);
+
+   string s = src;
+   StringTrimLeft(s);
+   StringTrimRight(s);
+   if(StringLen(s) == 0)
+      return(true);                       // порожньо = торгуємо завжди
+
+   string parts[];
+   int np = StringSplit(s, ',', parts);
+   if(np <= 0)
+      return(false);
+
+   for(int p = 0; p < np; p++)
+   {
+      string tok = parts[p];
+      StringTrimLeft(tok);
+      StringTrimRight(tok);
+      if(StringLen(tok) == 0)
+         continue;
+
+      int from = -1, to = -1;
+      int dash = StringFind(tok, "-");
+      if(dash < 0)
+      {
+         from = (int)StringToInteger(tok);
+         to   = from;
+         if(from == 0 && tok != "0")      // не число
+            return(false);
+      }
+      else
+      {
+         string a = StringSubstr(tok, 0, dash);
+         string b = StringSubstr(tok, dash + 1);
+         StringTrimLeft(a); StringTrimRight(a);
+         StringTrimLeft(b); StringTrimRight(b);
+         if(StringLen(a) == 0 || StringLen(b) == 0)
+            return(false);
+         from = (int)StringToInteger(a);
+         to   = (int)StringToInteger(b);
+      }
+
+      if(from < 0 || from > 24 || to < 0 || to > 24)
+         return(false);
+
+      if(from == 24) from = 0;            // 24 = північна година
+      if(to   == 24) to   = 0;
+
+      int h = from;
+      for(int guard = 0; guard < 24; guard++)
+      {
+         g_noTrade[h] = true;
+         if(h == to) break;
+         h = (h + 1) % 24;                // діапазон через північ
+      }
+   }
+   return(true);
+}
+
+//+------------------------------------------------------------------+
+string NoTradeHoursToString()
+{
+   string out = "";
+   for(int h = 0; h < 24; h++)
+      if(g_noTrade[h])
+         out += (StringLen(out) ? "," : "") + StringFormat("%02d", h);
+   return(StringLen(out) ? out : "немає");
+}
+
 int OnInit()
 {
    SetIndexBuffer(0, BuyBuf,           INDICATOR_DATA);
@@ -253,6 +341,15 @@ int OnInit()
    }
 
    IndicatorSetString(INDICATOR_SHORTNAME, "Metka v28");
+
+   if(!ParseNoTradeHours(InpNoTradeHours))
+   {
+      PrintFormat("Metka: не розібрав \"Години без торгівлі\" = \"%s\". "
+                  "Формат: 1-5,13,20-24 (години 0..24, 24 = північ).",
+                  InpNoTradeHours);
+      return(INIT_PARAMETERS_INCORRECT);
+   }
+   PrintFormat("Metka: години без торгівлі — %s", NoTradeHoursToString());
 
    lastAlertTime  = 0;
    lastDotBarTime = 0;
@@ -383,6 +480,15 @@ void OnTimer()
    datetime barStart = iTime(_Symbol, _Period, 0);
    int      barSec   = PeriodSeconds(_Period);
    if(barSec <= 0) return;
+
+   // година без торгівлі — пре-сигнал мовчить
+   if(g_noTrade[(int)((barStart / 3600) % 24)])
+   {
+      ObjectDelete(0, "MetkaDotUp");
+      ObjectDelete(0, "MetkaDotDn");
+      dotAlerted = false;
+      return;
+   }
 
    datetime barEnd   = barStart + barSec;
    datetime now      = TimeCurrent();
@@ -2324,6 +2430,10 @@ int OnCalculate(const int rates_total,
       StrongBuyClrBuf[i]  = 0;
       StrongSellClrBuf[i] = 0;
 
+      // година без торгівлі — бар очищено, метку не ставимо
+      if(g_noTrade[(int)((time[i] / 3600) % 24)])
+         continue;
+
       bool buySignal  = false;
       bool sellSignal = false;
 
@@ -2694,6 +2804,9 @@ int OnCalculate(const int rates_total,
       {
          if(BuyBuf[i] != EMPTY_VALUE || SellBuf[i] != EMPTY_VALUE ||
             StrongBuyBuf[i] != EMPTY_VALUE || StrongSellBuf[i] != EMPTY_VALUE)
+            continue;
+
+         if(g_noTrade[(int)((time[i] / 3600) % 24)])
             continue;
 
          bool mixBuy  = (rsi[i] < InpRSIMixB);
