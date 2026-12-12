@@ -7,8 +7,8 @@
 #property version     "28.00"
 #property description "Неперерисовывающийся индикатор с комплексной фильтрацией"
 #property indicator_chart_window
-#property indicator_buffers 8
-#property indicator_plots   4
+#property indicator_buffers 13
+#property indicator_plots   7
 
 #property indicator_label1  "Buy"
 #property indicator_type1   DRAW_COLOR_ARROW
@@ -30,15 +30,34 @@
 #property indicator_color4  clrDeepPink,clrBlack,clrSienna,clrSilver
 #property indicator_width4  5
 
+#property indicator_label5  "H Exit"
+#property indicator_type5   DRAW_ARROW
+#property indicator_color5  clrGray
+#property indicator_width5  2
+
+#property indicator_label6  "H Buy"
+#property indicator_type6   DRAW_COLOR_ARROW
+#property indicator_color6  clrDodgerBlue,clrBlack
+#property indicator_width6  2
+
+#property indicator_label7  "H Sell"
+#property indicator_type7   DRAW_COLOR_ARROW
+#property indicator_color7  clrOrangeRed,clrBlack
+#property indicator_width7  2
+
 //═══════════════════════════════════════════════════════════════
 // ОСНОВНІ ПАРАМЕТРИ
 //═══════════════════════════════════════════════════════════════
-input int              InpFastPeriod  = 21;             // EMA швидка
-input int              InpSlowPeriod  = 50;             // EMA повільна
+//  ТІЛЬКИ СИЛЬНІ СТРІЛКИ: звичайні Buy/Sell не ставляться (і пре-сигнал
+//  по них мовчить), лишаються Strong Buy / Strong Sell. Фільтр у ланцюжку,
+//  тож кулдаун рахується між сильними.
+input bool   InpStrongOnly   = false;  // Показувати тільки сильні стрілки
+int                    InpFastPeriod  = 21;             // EMA швидка (приховано з вікна налаштувань)
+int                    InpSlowPeriod  = 50;             // EMA повільна (приховано з вікна налаштувань)
 int              InpATRPeriod   = 20;             // ATR період
 double           InpSpikeATR    = 2;            // Pin Bar: мін. розмір в ATR
  ENUM_TIMEFRAMES  InpHTF         = PERIOD_CURRENT; // Старший ТФ (Current = авто)
-input int              InpCooldown    = 7;              // Мін. барів між сигналами
+int                    InpCooldown    = 7;              // Мін. барів між сигналами (приховано з вікна налаштувань)
 input bool       InpTrendFilter = false;          // Тренд фільтр (блок контр-тренд)
 
 //═══════════════════════════════════════════════════════════════
@@ -48,27 +67,27 @@ bool             InpDivEnabled  = true;           // ── Дивергенці
 int              InpDivLookback = 30;             // ── Дивергенція: вікно пошуку
 
 //═══════════════════════════════════════════════════════════════
-// ФІЛЬТР 1: ОБ'ЄМ (блокує слабкі свічки)
+// ФІЛЬТР 1: ОБ'ЄМ (блокує слабкі свічки) — приховано з вікна налаштувань
 //═══════════════════════════════════════════════════════════════
-input bool             InpVolEnabled  = false;           // ── Об'єм: вкл/викл
-input int              InpVolPeriod   = 15;             // ── Об'єм: період середнього
-input double           InpVolMin      = 0.7;            // ── Об'єм: мін. відношення до сер.
+bool                   InpVolEnabled  = false;           // ── Об'єм: вкл/викл
+int                    InpVolPeriod   = 15;             // ── Об'єм: період середнього
+double                 InpVolMin      = 0.7;            // ── Об'єм: мін. відношення до сер.
 
 //═══════════════════════════════════════════════════════════════
-// ФІЛЬТР 2: ADX (блокує контр-тренд при сильному тренді)
+// ФІЛЬТР 2: ADX (блокує контр-тренд при сильному тренді) — приховано з вікна налаштувань
 //═══════════════════════════════════════════════════════════════
-input bool                   InpADXEnabled  = false;
-input int                    InpADXPeriod   = 14;
-input double                 InpADXLevel    = 30.0;
+bool                         InpADXEnabled  = false;
+int                          InpADXPeriod   = 14;
+double                       InpADXLevel    = 30.0;
 
 //═══════════════════════════════════════════════════════════════
-// ФІЛЬТР 3: BOLLINGER BANDS (сигнал тільки біля крайніх зон)
+// ФІЛЬТР 3: BOLLINGER BANDS (сигнал тільки біля крайніх зон) — приховано з вікна налаштувань
 //═══════════════════════════════════════════════════════════════
-input bool                   InpBBEnabled   = false;
-input int                    InpBBPeriod    = 22;
-input double                 InpBBDeviation = 0.3;
-input double                 InpBBBuyBelow  = 0.35;
-input double                 InpBBSellAbove = 0.65;
+bool                         InpBBEnabled   = false;
+int                          InpBBPeriod    = 22;
+double                       InpBBDeviation = 0.3;
+double                       InpBBBuyBelow  = 0.35;
+double                       InpBBSellAbove = 0.65;
 
 //═══════════════════════════════════════════════════════════════
 // ФІЛЬТР 4: СВИНГ (сигнал тільки біля екстремумів)
@@ -85,18 +104,18 @@ input int              InpTrendEMAPer = 100;            // ── За трен�
 input double           InpTrendFlat   = 2.0;            // ── За трендом: флет зона (ATR множник)
 
 //═══════════════════════════════════════════════════════════════
-// ФІЛЬТР ВЕЛИКОГО ІМПУЛЬСУ (сигнал тільки після різкого руху)
+// ФІЛЬТР ВЕЛИКОГО ІМПУЛЬСУ (сигнал тільки після різкого руху) — приховано з вікна налаштувань
 //═══════════════════════════════════════════════════════════════
-input bool             InpImpulseEnabled = false;       // ── Імпульс фільтр: вкл/викл
-input int              InpImpulseBars    = 60;          // ── Імпульс: вікно барів
-input int              InpImpulsePoints  = 3000;        // ── Імпульс: мін. рух (пунктів)
+bool                   InpImpulseEnabled = false;       // ── Імпульс фільтр: вкл/викл
+int                    InpImpulseBars    = 60;          // ── Імпульс: вікно барів
+int                    InpImpulsePoints  = 3000;        // ── Імпульс: мін. рух (пунктів)
 
 //═══════════════════════════════════════════════════════════════
-// ФІЛЬТР MACD (12-26-9) — пороги по головній лінії MACD
+// ФІЛЬТР MACD (12-26-9) — пороги по головній лінії MACD — приховано з вікна налаштувань
 //═══════════════════════════════════════════════════════════════
-input bool             InpMACDEnabled = false;          // ── MACD: вкл/викл
-input double           InpMACDA       = 0.0;            // ── MACD: поріг A (+) — SELL якщо MACD > A
-input double           InpMACDB       = 0.0;            // ── MACD: поріг Б (-) — BUY якщо MACD < Б
+bool                   InpMACDEnabled = false;          // ── MACD: вкл/викл
+double                 InpMACDA       = 0.0;            // ── MACD: поріг A (+) — SELL якщо MACD > A
+double                 InpMACDB       = 0.0;            // ── MACD: поріг Б (-) — BUY якщо MACD < Б
 
 //═══════════════════════════════════════════════════════════════
 // ФІЛЬТР RSI — пороги по значенню RSI (14)
@@ -106,38 +125,38 @@ input double           InpRSIA           = 55.0;        // ── RSI: порі�
 input double           InpRSIB           = 45.0;        // ── RSI: поріг Б — BUY якщо RSI < Б
 
 //═══════════════════════════════════════════════════════════════
-// RSI MIXED ARROWS — додає НОВІ метки за RSI (не фільтрує існуючі)
+// RSI MIXED ARROWS — додає НОВІ метки за RSI (не фільтрує існуючі) — приховано з вікна налаштувань
 //═══════════════════════════════════════════════════════════════
-input bool             InpRSIMixEnabled = false;        // ── RSI Mixed Arrows: вкл/викл
-input double           InpRSIMixA       = 70.0;         // ── RSI Mixed: A — SELL якщо RSI > A
-input double           InpRSIMixB       = 30.0;         // ── RSI Mixed: Б — BUY якщо RSI < Б
+bool                   InpRSIMixEnabled = false;        // ── RSI Mixed Arrows: вкл/викл
+double                 InpRSIMixA       = 70.0;         // ── RSI Mixed: A — SELL якщо RSI > A
+double                 InpRSIMixB       = 30.0;         // ── RSI Mixed: Б — BUY якщо RSI < Б
 
 //═══════════════════════════════════════════════════════════════
 // АЛЕРТИ
 //═══════════════════════════════════════════════════════════════
 int              InpPreSignalSec = 10;            // Попередження за N секунд
-input bool             InpAlerts      = true;           // Алерти
+input bool             InpAlerts      = false;          // Алерти
 bool             InpPush        = false;          // Push-повідомлення
 
 //═══════════════════════════════════════════════════════════════
 // СТАТИСТИКА
 //═══════════════════════════════════════════════════════════════
-input bool             InpShowStats   = false;          // Панель статистики
+bool                   InpShowStats   = false;          // Панель статистики (приховано з вікна налаштувань; вмикається кнопкою Enable Stat на графіку)
 input int              InpStatHours   = 400;            // Період аналізу (годин)
 input int              InpStatTarget  = 100;            // Ціль (пунктів)
 input int              InpStatPullback = 1500;           // Відкат (пунктів, 0 = вимк)
-input int              InpLookAhead   = 1500;           // Меток вперед для чорних (1=наступна)
+int                    InpLookAhead   = 1500;           // Меток вперед для чорних (1=наступна) (приховано з вікна налаштувань)
 input double           InpDeposit     = 5000.0;         // Початковий депозит ($)
 input double           InpLot         = 1.0;            // Лот (1 лот = $1 за 100 пунктів)
-input int              InpStatPct     = 85;             // Перцентиль просадки (%)
-input int              InpStreakLen   = 3;              // Мін. довжина серії (streak)
+int                    InpStatPct     = 85;             // Перцентиль просадки (%) (приховано з вікна налаштувань)
+int                    InpStreakLen   = 3;              // Мін. довжина серії (streak) (приховано з вікна налаштувань)
 //═══════════════════════════════════════════════════════════════
-// ЛЕГЕНДА КОЛЬОРІВ
+// ЛЕГЕНДА КОЛЬОРІВ (приховано з вікна налаштувань)
 //═══════════════════════════════════════════════════════════════
-input string InpLegend1 = "";  // ▶ Основний = профіт за 1 метку, відкат < порогу
-input string InpLegend2 = "";  // ▶ Sienna = профіт за 1 метку, відкат >= порогу
-input string InpLegend3 = "";  // ▶ Gray = профіт за N меток, відкат < порогу
-input string InpLegend4 = "";  // ▶ Чорний = не дійшла або відкат >= порогу
+string       InpLegend1 = "";  // ▶ Основний = профіт за 1 метку, відкат < порогу
+string       InpLegend2 = "";  // ▶ Sienna = профіт за 1 метку, відкат >= порогу
+string       InpLegend3 = "";  // ▶ Gray = профіт за N меток, відкат < порогу
+string       InpLegend4 = "";  // ▶ Чорний = не дійшла або відкат >= порогу
 
 //═══════════════════════════════════════════════════════════════
 //  ГОДИНИ БЕЗ ТОРГІВЛІ
@@ -146,8 +165,23 @@ input string InpLegend4 = "";  // ▶ Чорний = не дійшла або в
 //  сервера; 24 означає 00:00–00:59. Діапазон через північ теж
 //  працює: "22-3" = 22, 23, 00, 01, 02, 03.
 //  У ці години метки не виставляються і пре-сигнал мовчить.
+//  Приховано з вікна налаштувань: задавати тут, у коді.
 //═══════════════════════════════════════════════════════════════
-input string InpNoTradeHours = "";  // Години без торгівлі (напр. 1-5,13,20-24)
+string       InpNoTradeHours = "";  // Години без торгівлі (напр. 1-5,13,20-24)
+
+//═══════════════════════════════════════════════════════════════
+//  СТРІЛКИ H — правило 16:30 (перенесено з huy.mq5 13.11.2026)
+//  Раз на день о 16:30 сервера стрілка в бік руху від закриття минулої
+//  сесії (остання свічка до 23:00). Тейк 500 пт від входу (зі спредом);
+//  не взятий — вихід о 23:00 (GER_40 — 22:55, закривається о 22:59).
+//  Чорна — день у мінус; сірий хрестик — де взято тейк або вихід.
+//  Тільки XAU/GOLD, USTEC, GER_40, ТФ M1–D1; святкові дні США
+//  пропускаються (крім GER_40). Статистики немає, у лічильники й панель
+//  metka не входять, буфери 0–7 (їх читає metka_ea) не чіпаються.
+//  Перевірка в сесії huy: золото, тейк 500 — чорних 25% проти 27% у
+//  випадкового напрямку, +39 пт на угоду (не значимо); USTEC/GER_40 у мінусі.
+//═══════════════════════════════════════════════════════════════
+input bool   InpHArrows      = false;  // Стрілки H (правило 16:30)
 
 bool g_noTrade[24];
 
@@ -155,6 +189,18 @@ double BuyBuf[], SellBuf[];
 double StrongBuyBuf[], StrongSellBuf[];
 double BuyClrBuf[], SellClrBuf[];
 double StrongBuyClrBuf[], StrongSellClrBuf[];
+double HExitBuf[];                                   // стрілки H: хрестик виходу
+double HBuyBuf[], HBuyClrBuf[], HSellBuf[], HSellClrBuf[];
+
+const int    H_ENTRY_SEC = 16 * 3600 + 30 * 60;      // вхід 16:30 сервера (відкриття Нью-Йорка)
+const int    H_MAX_GAP   = 4 * 86400;                // минуле закриття старше 4 діб — день пропускаємо
+const double H_TAKE_PTS  = 500;                      // тейк, пункти від входу (зі спредом)
+const string g_hPfx      = "MtkH_";                  // літера H біля стрілок
+int             g_hKind    = 0;                      // 0 — немає, 1 — золото, 2 — USTEC, 3 — GER_40
+int             g_hExitSec = 23 * 3600;              // вихід 23:00, у GER_40 — 22:55
+bool            g_hOk      = false;                  // символ і ТФ підходять
+ENUM_TIMEFRAMES g_hTF      = PERIOD_M30;             // опорний ТФ для цін 16:30 і виходу
+int             g_hWait    = 0;                      // чекаємо підвантаження опорного ТФ
 
 int hEmaFast, hEmaSlow, hATR, hADX, hBB, hRSI, hMACD;
 int hHTFEmaFast, hHTFEmaSlow;
@@ -169,7 +215,7 @@ int      g_prelossOrigClr = 0;
 const int REV_LOOKBACK  = 5;
 const int SQZ_LOOKBACK  = 6;
 const int DIV_SW        = 3;
-const int MAX_SPREAD    = 70;
+const int MAX_SPREAD    = 150;   // було 70: на GER_40 спред 100 пт на кожному барі — стрілок не було зовсім
 const int RSI_PERIOD    = 14;
 const int MACD_FAST     = 12;
 const int MACD_SLOW     = 26;
@@ -185,6 +231,75 @@ const string g_toggleBtnName = "MtkToggleBtn";
 int g_statsPage = 1;
 bool g_pageChanged = false;
 bool g_statsOn = false;
+const string g_statBtnNow = "MtkStatNow";
+datetime g_statFrom = 0;   // початок вікна статистики — фіксована дата
+datetime g_statTo   = 0;   // кінець вікна — останній закритий бар
+
+//+------------------------------------------------------------------+
+//| Вікно статистики. Раніше воно їхало: "останні InpStatHours годин"
+//| від останнього бару, тому будь-який перезапуск індикатора (зміна
+//| будь-якого параметра) давав уже іншу вибірку — і інші цифри.
+//| Тепер початок вікна — фіксована дата: береться один раз з
+//| "останні InpStatHours годин" і лежить у GlobalVariable, щоб пережити
+//| перезапуск. Кінець — останній закритий бар, інакше свіжі стрілки
+//| залишилися б без кольору.
+//| Перефіксація: кнопка "Now", зміна періоду аналізу, або коли вікно
+//| розтягнулося більше ніж удвічі від InpStatHours.
+//+------------------------------------------------------------------+
+string StatKeyFrom() { return("MetkaStatFrom_" + _Symbol + "_" + IntegerToString((int)_Period)); }
+string StatKeyHrs()  { return("MetkaStatHrs_"  + _Symbol + "_" + IntegerToString((int)_Period)); }
+
+void StatWindowReset()
+{
+   GlobalVariableDel(StatKeyFrom());
+   GlobalVariableDel(StatKeyHrs());
+   g_statFrom = 0;
+}
+
+//--- стан панелі (вкл/викл і номер сторінки) теж переживає перезапуск:
+//    раніше OnInit скидав його в InpShowStats = false, і панель зникала
+//    з графіка після зміни будь-якого параметра.
+string StatKeyOn()   { return("MetkaStatOn_"   + _Symbol + "_" + IntegerToString((int)_Period)); }
+string StatKeyPage() { return("MetkaStatPage_" + _Symbol + "_" + IntegerToString((int)_Period)); }
+
+bool StatOnLoad()
+{
+   if(!GlobalVariableCheck(StatKeyOn()))
+      return(InpShowStats);
+   return(GlobalVariableGet(StatKeyOn()) > 0.5);
+}
+
+int StatPageLoad()
+{
+   int pg = (int)GlobalVariableGet(StatKeyPage());
+   return((pg >= 1 && pg <= 5) ? pg : 1);
+}
+
+void StatStateSave()
+{
+   GlobalVariableSet(StatKeyOn(),   g_statsOn ? 1.0 : 0.0);
+   GlobalVariableSet(StatKeyPage(), (double)g_statsPage);
+}
+
+datetime StatWindowFrom(const datetime lastBarTime)
+{
+   datetime saved = (datetime)GlobalVariableGet(StatKeyFrom());
+   int      hrs   = (int)GlobalVariableGet(StatKeyHrs());
+   long     span  = (long)InpStatHours * 3600;
+
+   bool refix = (saved <= 0)                                   // перший розрахунок
+             || (hrs != InpStatHours)                          // змінено період аналізу
+             || (saved >= lastBarTime)                         // вікно поза історією
+             || ((long)(lastBarTime - saved) > span * 2);      // розтягнулося вдвічі
+
+   if(refix)
+   {
+      saved = (datetime)((((long)lastBarTime / 3600) * 3600) - span);   // рівна година
+      GlobalVariableSet(StatKeyFrom(), (double)saved);
+      GlobalVariableSet(StatKeyHrs(),  (double)InpStatHours);
+   }
+   return(saved);
+}
 
 //+------------------------------------------------------------------+
 ENUM_TIMEFRAMES AutoHTF(ENUM_TIMEFRAMES tf)
@@ -315,6 +430,27 @@ int OnInit()
    PlotIndexSetInteger(3, PLOT_LINE_COLOR, 2, clrSienna);
    PlotIndexSetInteger(3, PLOT_LINE_COLOR, 3, clrGray);
 
+   //--- стрілки H (правило 16:30)
+   SetIndexBuffer(8,  HExitBuf,    INDICATOR_DATA);
+   SetIndexBuffer(9,  HBuyBuf,     INDICATOR_DATA);
+   SetIndexBuffer(10, HBuyClrBuf,  INDICATOR_COLOR_INDEX);
+   SetIndexBuffer(11, HSellBuf,    INDICATOR_DATA);
+   SetIndexBuffer(12, HSellClrBuf, INDICATOR_COLOR_INDEX);
+   PlotIndexSetInteger(4, PLOT_ARROW, 251);            // хрестик
+   PlotIndexSetDouble(4, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   PlotIndexSetInteger(5, PLOT_ARROW, 233);
+   PlotIndexSetInteger(6, PLOT_ARROW, 234);
+   for(int p = 5; p <= 6; p++)
+   {
+      PlotIndexSetDouble(p, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+      PlotIndexSetInteger(p, PLOT_COLOR_INDEXES, 2);
+   }
+   PlotIndexSetInteger(5, PLOT_LINE_COLOR, 0, clrDodgerBlue);
+   PlotIndexSetInteger(5, PLOT_LINE_COLOR, 1, clrBlack);
+   PlotIndexSetInteger(6, PLOT_LINE_COLOR, 0, clrOrangeRed);
+   PlotIndexSetInteger(6, PLOT_LINE_COLOR, 1, clrBlack);
+   HInit();
+
    if(InpHTF == PERIOD_CURRENT || InpHTF <= _Period)
       htfPeriod = AutoHTF(_Period);
    else
@@ -354,7 +490,8 @@ int OnInit()
    lastAlertTime  = 0;
    lastDotBarTime = 0;
    dotAlerted     = false;
-   g_statsOn      = InpShowStats;
+   g_statsOn      = StatOnLoad();     // було InpShowStats — панель гасла при кожному перезапуску
+   g_statsPage    = StatPageLoad();
    g_pageChanged  = true;
 
    // CRITICAL: reset signal GlobalVars on init so EA never trades on stale
@@ -380,6 +517,8 @@ void OnDeinit(const int reason)
    ObjectDelete(0, g_pageBtnOpt);
    ObjectDelete(0, g_pageBtnLoss);
    ObjectDelete(0, g_toggleBtnName);
+   ObjectDelete(0, g_statBtnNow);
+   ObjectsDeleteAll(0, g_hPfx);
    IndicatorRelease(hEmaFast);
    IndicatorRelease(hEmaSlow);
    IndicatorRelease(hATR);
@@ -407,12 +546,19 @@ void OnChartEvent(const int id, const long &lparam,
       {
          g_statsPage = newPage;
          g_pageChanged = true;
+         StatStateSave();
       }
       ObjectSetInteger(0, g_pageBtnMain, OBJPROP_STATE, false);
       ObjectSetInteger(0, g_pageBtnMove, OBJPROP_STATE, false);
       ObjectSetInteger(0, g_pageBtnDD,   OBJPROP_STATE, false);
       ObjectSetInteger(0, g_pageBtnOpt,  OBJPROP_STATE, false);
       ObjectSetInteger(0, g_pageBtnLoss, OBJPROP_STATE, false);
+   }
+   if(id == CHARTEVENT_OBJECT_CLICK && sparam == g_statBtnNow)
+   {
+      StatWindowReset();          // зсунути вікно статистики на зараз
+      g_pageChanged = true;
+      ObjectSetInteger(0, g_statBtnNow, OBJPROP_STATE, false);
    }
    if(id == CHARTEVENT_OBJECT_CLICK && sparam == g_toggleBtnName)
    {
@@ -422,6 +568,7 @@ void OnChartEvent(const int id, const long &lparam,
       ObjectSetInteger(0, g_toggleBtnName, OBJPROP_BORDER_COLOR, g_statsOn ? clrOrangeRed : clrGreen);
       ObjectSetInteger(0, g_toggleBtnName, OBJPROP_STATE, false);
       g_pageChanged = true;
+      StatStateSave();
    }
 }
 
@@ -444,6 +591,18 @@ bool GetHTFTrend(const datetime barTime,
 //+------------------------------------------------------------------+
 void OnTimer()
 {
+   // стрілки H: опорний ТФ підвантажився — перерахувати графік
+   if(g_hWait > 0)
+   {
+      if(iBars(_Symbol, g_hTF) >= 100)
+      {
+         g_hWait = 0;
+         ChartSetSymbolPeriod(0, _Symbol, _Period);
+      }
+      else if(++g_hWait > 120)
+         g_hWait = 0;
+   }
+
    // auto-recalc on hour change
    MqlDateTime nowDt;
    TimeToStruct(TimeCurrent(), nowDt);
@@ -454,7 +613,11 @@ void OnTimer()
    if(g_pageChanged)
    {
       g_pageChanged = false;
-      int bars = iBars(_Symbol, _Period);
+      // ArraySize буфера = rates_total останнього OnCalculate. Через iBars() могло
+      // виходити інше число — тоді індекси буферів і масивів цін розходилися,
+      // і панель рахувала стрілки не з тих барів.
+      int bars = ArraySize(BuyBuf);
+      if(bars <= 0) bars = iBars(_Symbol, _Period);
       int warmup  = MathMax(InpSlowPeriod, InpATRPeriod) + 2;
       int maxLook = MathMax(MathMax(REV_LOOKBACK, SQZ_LOOKBACK),
                     MathMax(MathMax(InpSwingBars, InpDivLookback + DIV_SW),
@@ -753,6 +916,10 @@ void OnTimer()
    }
    if(!preBuy && !preSell) return;
 
+   //--- Тільки сильні (як в OnCalculate)
+   if(InpStrongOnly && !(squeezed || (h[i] - l[i]) > atrArr[i] * 1.8))
+      return;
+
    //--- Pre-signal dot
    double price = preBuy ? l[i] - _Point * 200 : h[i] + _Point * 200;
    string name  = preBuy ? "MetkaDotUp" : "MetkaDotDn";
@@ -1008,7 +1175,9 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    int sigSess[];
    int sigCount = 0;
 
-   datetime cutoff = time[barLimit] - InpStatHours * 3600;
+   g_statFrom = StatWindowFrom(time[barLimit]);
+   g_statTo   = time[barLimit];
+   datetime cutoff = g_statFrom;
 
    for(int i = barLimit; i >= minStart; i--)
    {
@@ -1319,6 +1488,7 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
       ObjectDelete(0, g_pageBtnDD);
       ObjectDelete(0, g_pageBtnOpt);
       ObjectDelete(0, g_pageBtnLoss);
+      ObjectDelete(0, g_statBtnNow);
    }
 
    s_needReset = true;
@@ -1336,6 +1506,22 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
       }
       else if(sigPullback[s])
          SetArrowColor(sigBars[s], 2);
+   }
+
+   //--- діагностика: рядок у журнал Експерти, лише коли щось реально змінилося
+   {
+      static string s_lastLine = "";
+      int    tot = buyTotal + sellTotal;
+      int    hit = buyHit + sellHit;
+      string line = StringFormat("Metka stat: %s - %s | %d sig | hit %d/%d (%.1f%%)",
+                       TimeToString(g_statFrom, TIME_DATE|TIME_MINUTES),
+                       TimeToString(g_statTo,   TIME_DATE|TIME_MINUTES),
+                       sigCount, hit, tot, tot > 0 ? 100.0 * hit / tot : 0);
+      if(line != s_lastLine)
+      {
+         s_lastLine = line;
+         Print(line);
+      }
    }
 
    //--- counters + P&L in top-left corner
@@ -1668,13 +1854,33 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
       btnX += btnW[pb] + 4;
    }
 
+   //--- кнопка зсуву вікна статистики на зараз
+   ObjectDelete(0, g_statBtnNow);
+   ObjectCreate(0, g_statBtnNow, OBJ_BUTTON, 0, 0, 0);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_XDISTANCE, btnX + 12);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_YDISTANCE, 15);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_XSIZE, 46);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_YSIZE, 22);
+   ObjectSetString(0, g_statBtnNow, OBJPROP_TEXT, "Now");
+   ObjectSetString(0, g_statBtnNow, OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_FONTSIZE, 9);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_COLOR, clrWhite);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_BGCOLOR, clrDarkOrange);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_BORDER_COLOR, clrDarkOrange);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_STATE, false);
+   ObjectSetInteger(0, g_statBtnNow, OBJPROP_SELECTABLE, false);
+
    if(g_statsPage == 1)
    {
    //--- верхня ліва панель
    int y = 40;
 
    DrawStatLabel(g_statPfx + "H",
-      StringFormat("STATS  %d sig / %dh / %d pt target", sigCount, InpStatHours, InpStatTarget), clrBlack, y);
+      StringFormat("STATS  %d sig / %s - %s / %d pt target", sigCount,
+                   TimeToString(g_statFrom, TIME_DATE|TIME_MINUTES),
+                   TimeToString(g_statTo,   TIME_DATE|TIME_MINUTES),
+                   InpStatTarget), clrBlack, y);
    y += 20;
    DrawStatLabel(g_statPfx + "GD",
       StringFormat("                        [100%%] {%d%%}", InpStatPct), clrGray, y, CORNER_LEFT_UPPER, 7);
@@ -1908,7 +2114,10 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    //=== PAGE 2: hourly MFE distribution (percentiles) ===
    int y2 = 40;
    DrawStatLabel(g_statPfx + "P2H",
-      StringFormat("MOVE STATS  %d sig / %dh / %d pt target", sigCount, InpStatHours, InpStatTarget), clrBlack, y2);
+      StringFormat("MOVE STATS  %d sig / %s - %s / %d pt target", sigCount,
+                   TimeToString(g_statFrom, TIME_DATE|TIME_MINUTES),
+                   TimeToString(g_statTo,   TIME_DATE|TIME_MINUTES),
+                   InpStatTarget), clrBlack, y2);
    y2 += 18;
 
    int p2xBuy  = 15;
@@ -1988,7 +2197,10 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    //=== PAGE 3: hourly DRAWDOWN distribution (percentiles) ===
    int y3 = 40;
    DrawStatLabel(g_statPfx + "P3H",
-      StringFormat("DRAWDOWN STATS  %d sig / %dh / %d pt target", sigCount, InpStatHours, InpStatTarget), clrBlack, y3);
+      StringFormat("DRAWDOWN STATS  %d sig / %s - %s / %d pt target", sigCount,
+                   TimeToString(g_statFrom, TIME_DATE|TIME_MINUTES),
+                   TimeToString(g_statTo,   TIME_DATE|TIME_MINUTES),
+                   InpStatTarget), clrBlack, y3);
    y3 += 18;
 
    int p3xBuy  = 15;
@@ -2068,7 +2280,9 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    //=== PAGE 4: optimal TP/SL per hour ===
    int y4 = 40;
    DrawStatLabel(g_statPfx + "P4H",
-      StringFormat("OPTIMAL TP/SL  %d sig / %dh", sigCount, InpStatHours), clrBlack, y4);
+      StringFormat("OPTIMAL TP/SL  %d sig / %s - %s", sigCount,
+                   TimeToString(g_statFrom, TIME_DATE|TIME_MINUTES),
+                   TimeToString(g_statTo,   TIME_DATE|TIME_MINUTES)), clrBlack, y4);
    y4 += 18;
 
    int p4xBuy  = 15;
@@ -2132,7 +2346,9 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    //=== PAGE 5: LOSS analysis ===
    int y5 = 40;
    DrawStatLabel(g_statPfx + "P5H",
-      StringFormat("LOSS ANALYSIS  %d sig / %dh", sigCount, InpStatHours), clrBlack, y5);
+      StringFormat("LOSS ANALYSIS  %d sig / %s - %s", sigCount,
+                   TimeToString(g_statFrom, TIME_DATE|TIME_MINUTES),
+                   TimeToString(g_statTo,   TIME_DATE|TIME_MINUTES)), clrBlack, y5);
    y5 += 22;
 
    // --- Table 1: consecutive loss streaks ---
@@ -2219,6 +2435,40 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    }
    if(minWinStreak == 999999) minWinStreak = 0;
 
+   // --- середнє число прибуткових стрілок між чорними сериями (хронологічно) ---
+   double streakGapSum[8];
+   int    streakGapCnt[8];
+   ArrayInitialize(streakGapSum, 0);
+   ArrayInitialize(streakGapCnt, 0);
+   {
+      int runLoss    = 0;   // поточна серія чорних
+      int pendingIdx = 0;   // довжина попередньої серії чорних (чекає розриву)
+      int gapWins    = 0;   // прибуткові стрілки після неї
+      for(int s = sigCount - 1; s >= 0; s--)   // від старих до нових
+      {
+         if(!sigHit[s])
+         {
+            if(runLoss == 0 && pendingIdx > 0)
+            {
+               streakGapSum[pendingIdx] += gapWins;
+               streakGapCnt[pendingIdx]++;
+               pendingIdx = 0;
+            }
+            runLoss++;
+         }
+         else
+         {
+            if(runLoss > 0)
+            {
+               pendingIdx = runLoss <= 7 ? runLoss : 7;
+               runLoss    = 0;
+               gapWins    = 0;
+            }
+            gapWins++;
+         }
+      }
+   }
+
    int p5xL = 15;
    int p5xH = 365;
    int p5xW = 15;
@@ -2237,7 +2487,7 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
                  CORNER_RIGHT_UPPER, 9, p5xW);
    yL += 16; yH += 16; yW += 16;
 
-   DrawStatLabel(g_statPfx + "P5LH", "streak    count", clrGray, yL, CORNER_LEFT_UPPER, 9, p5xL);
+   DrawStatLabel(g_statPfx + "P5LH", "streak    count    avg win", clrGray, yL, CORNER_LEFT_UPPER, 9, p5xL);
    DrawStatLabel(g_statPfx + "P5HD", "hour        count     %", clrGray, yH,
                  CORNER_LEFT_UPPER, 9, p5xH);
    DrawStatLabel(g_statPfx + "P5WH", "streak    count", clrGray, yW, CORNER_RIGHT_UPPER, 9, p5xW);
@@ -2246,8 +2496,11 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    for(int k = 1; k <= 7; k++)
    {
       string lbl = k < 7 ? StringFormat("  %d", k) : " 7+";
+      string gapStr = streakGapCnt[k] > 0
+         ? StringFormat("%.1f", streakGapSum[k] / streakGapCnt[k])
+         : "--";
       DrawStatLabel(g_statPfx + "P5L" + IntegerToString(k),
-         StringFormat("%s        %d", lbl, lossStreakCnt[k]),
+         StringFormat("%s        %-9d%s", lbl, lossStreakCnt[k], gapStr),
          clrBlack, yL, CORNER_LEFT_UPPER, 9, p5xL);
       yL += 14;
    }
@@ -2345,6 +2598,281 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
 }
 
 //+------------------------------------------------------------------+
+//| Стрілки H (правило 16:30). Логіка — з huy.mq5 від 12.11.2026     |
+//| (тейк 500 пт, без підтвердження стрілкою metka).                  |
+//+------------------------------------------------------------------+
+void HInit()
+{
+   g_hOk   = false;
+   g_hWait = 0;
+   g_hKind = 0;
+   if(StringFind(_Symbol, "XAU") >= 0 || StringFind(_Symbol, "GOLD") >= 0)
+      g_hKind = 1;
+   else if(StringFind(_Symbol, "USTEC") >= 0)
+      g_hKind = 2;
+   else if(StringFind(_Symbol, "GER") >= 0)
+      g_hKind = 3;
+   g_hExitSec = (g_hKind == 3) ? 22 * 3600 + 55 * 60 : 23 * 3600;
+   if(!InpHArrows)
+      return;
+   int ps = PeriodSeconds(_Period);
+   if(g_hKind == 0 || ps > 86400)
+   {
+      PrintFormat("Metka: стрілки H на %s %s не малюються — тільки золото, USTEC, GER_40 на M1–D1",
+                  _Symbol, EnumToString(_Period));
+      return;
+   }
+   // свій ТФ годиться опорним, якщо 16:30 і година виходу — межі його свічок; інакше запасний
+   ENUM_TIMEFRAMES refTF = (g_hKind == 3) ? PERIOD_M5 : PERIOD_M30;
+   g_hTF = (ps <= PeriodSeconds(refTF) && H_ENTRY_SEC % ps == 0 && g_hExitSec % ps == 0) ? _Period : refTF;
+   g_hOk = true;
+}
+
+// Свято США: ринок закривається раніше 23:00. GER_40 свят США не має.
+bool HHoliday(const datetime day0)
+{
+   if(g_hKind == 3)
+      return(false);
+   MqlDateTime s;
+   TimeToStruct(day0, s);
+   int dow = s.day_of_week;            // 0 = нд, 1 = пн, ... 5 = пт
+   int nth = (s.day - 1) / 7 + 1;      // котрий за рахунком цей день тижня в місяці
+
+   if(dow == 1)
+   {
+      if(s.mon == 1 && nth == 3)        return(true);   // день Мартіна Лютера Кінга
+      if(s.mon == 2 && nth == 3)        return(true);   // день президентів
+      if(s.mon == 5 && s.day + 7 > 31)  return(true);   // день пам'яті
+      if(s.mon == 9 && nth == 1)        return(true);   // день праці
+   }
+   // 19 червня і 4 липня; із суботи свято переносять на п'ятницю, з неділі — на понеділок
+   if(s.mon == 6 && ((s.day == 19 && dow >= 1 && dow <= 5) || (s.day == 18 && dow == 5) || (s.day == 20 && dow == 1)))
+      return(true);
+   if(s.mon == 7 && ((s.day == 4 && dow >= 1 && dow <= 5) || (s.day == 3 && dow == 5) || (s.day == 5 && dow == 1)))
+      return(true);
+   if(s.mon == 11 && dow == 4 && nth == 4)                    return(true);   // день подяки
+   if(s.mon == 11 && dow == 5 && s.day >= 23 && s.day <= 29)  return(true);   // п'ятниця після нього
+   if(s.mon == 12 && s.day == 24)                             return(true);   // Святвечір
+   if(g_hKind == 2 && s.mon == 7 && s.day == 3 && dow >= 1 && dow <= 4)
+      return(true);                                                             // USTEC: 3 липня закривається о 20:15
+   return(false);
+}
+
+// Чи взято тейк від входу о 16:30 до виходу; hitTime/hitPx — свічка опорного ТФ і ціна на графіку (bid).
+bool HTake(const datetime day0, const int dir, const double entryPx, datetime &hitTime, double &hitPx)
+{
+   hitTime = 0;
+   hitPx   = 0;
+   datetime tE = (datetime)(day0 + H_ENTRY_SEC);
+   datetime tL = (datetime)(day0 + g_hExitSec - 1);          // свічки, що відкрились до виходу
+   double   h[], l[];
+   int      sp[];
+   datetime tm[];
+   int n = CopyHigh(_Symbol, g_hTF, tE, tL, h);
+   if(n <= 0)
+      return(false);
+   if(CopyLow(_Symbol, g_hTF, tE, tL, l) != n || CopySpread(_Symbol, g_hTF, tE, tL, sp) != n ||
+      CopyTime(_Symbol, g_hTF, tE, tL, tm) != n)
+      return(false);
+   for(int k = 0; k < n; k++)
+   {
+      double v = (dir > 0) ? (h[k] - entryPx) / _Point - sp[0]      // купівля по ask о 16:30
+                           : (entryPx - l[k]) / _Point - sp[k];     // продаж закривають по ask
+      if(v >= H_TAKE_PTS)
+      {
+         hitTime = tm[k];
+         hitPx   = (dir > 0) ? entryPx + (H_TAKE_PTS + sp[0]) * _Point
+                             : entryPx - (H_TAKE_PTS + sp[k]) * _Point;
+         return(true);
+      }
+   }
+   return(false);
+}
+
+// Угода дня day0 (00:00 сервера). false — угоди в цей день немає.
+bool HDay(const datetime day0, int &dir, double &entryPx, bool &closed, double &exitPx, double &pnlPts)
+{
+   dir = 0; entryPx = 0; closed = false; exitPx = 0; pnlPts = 0;
+   if(HHoliday(day0))
+      return(false);
+
+   datetime tE = (datetime)(day0 + H_ENTRY_SEC);
+   datetime tX = (datetime)(day0 + g_hExitSec);
+
+   //--- свічка 16:30
+   int sE = iBarShift(_Symbol, g_hTF, tE, false);
+   if(sE < 0 || iTime(_Symbol, g_hTF, sE) != tE)
+      return(false);
+
+   //--- закриття минулої сесії: остання свічка до сьогодні, що відкрилась раніше виходу
+   int sP = iBarShift(_Symbol, g_hTF, (datetime)(day0 - 1), false);
+   if(sP < 0)
+      return(false);
+   datetime tP = iTime(_Symbol, g_hTF, sP);
+   for(int guard = 0; tP > 0 && (int)(tP % 86400) >= g_hExitSec; guard++)
+   {
+      if(guard > 120)
+         return(false);
+      sP++;
+      tP = iTime(_Symbol, g_hTF, sP);
+   }
+   if(tP <= 0 || tP >= day0 || (tE - tP) > H_MAX_GAP)
+      return(false);
+
+   entryPx        = iOpen(_Symbol,  g_hTF, sE);
+   double prevCls = iClose(_Symbol, g_hTF, sP);
+   if(entryPx <= 0 || prevCls <= 0 || entryPx == prevCls)
+      return(false);
+   dir = (entryPx > prevCls) ? 1 : -1;
+
+   //--- вихід: перша свічка в годину виходу або пізніше
+   int sX = iBarShift(_Symbol, g_hTF, tX, false);
+   if(sX >= 0 && iTime(_Symbol, g_hTF, sX) < tX)
+      sX--;
+   // короткий день: свічки виходу цього дня немає — угоди немає
+   if(sX >= 0 && iTime(_Symbol, g_hTF, sX) >= (datetime)(day0 + 86400))
+      return(false);
+   if(sX >= 0)
+   {
+      exitPx = iOpen(_Symbol, g_hTF, sX);
+      if(exitPx > 0)
+      {
+         closed = true;
+         if(dir > 0)
+            pnlPts = (exitPx - entryPx) / _Point - iSpread(_Symbol, g_hTF, sE);   // купівля по ask
+         else
+            pnlPts = (entryPx - exitPx) / _Point - iSpread(_Symbol, g_hTF, sX);   // закриття продажу по ask
+      }
+   }
+   return(true);
+}
+
+string HMarkName(const datetime t)
+{
+   return(g_hPfx + IntegerToString((long)t));
+}
+
+color HArrowColor(const int dir, const int clrIdx)
+{
+   return((color)PlotIndexGetInteger(dir > 0 ? 5 : 6, PLOT_LINE_COLOR, clrIdx));
+}
+
+// Літера H праворуч від стрілки, кольором стрілки
+void HMark(const datetime t, const double price, const color clr)
+{
+   string nm = HMarkName(t);
+   if(ObjectFind(0, nm) < 0)
+      ObjectCreate(0, nm, OBJ_TEXT, 0, t, price);
+   else
+      ObjectMove(0, nm, 0, t, price);
+   ObjectSetString(0,  nm, OBJPROP_TEXT, "   H");            // пробіли — відступ від стрілки
+   ObjectSetString(0,  nm, OBJPROP_FONT, "Arial Bold");
+   ObjectSetInteger(0, nm, OBJPROP_FONTSIZE, 9);
+   ObjectSetInteger(0, nm, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, nm, OBJPROP_ANCHOR, ANCHOR_LEFT);
+   ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
+   ObjectSetInteger(0, nm, OBJPROP_BACK, false);
+}
+
+void CalcH(const int rates_total, const int prev_calculated,
+           const datetime &time[], const double &high[], const double &low[])
+{
+   if(prev_calculated == 0)
+   {
+      ArrayInitialize(HExitBuf,    EMPTY_VALUE);
+      ArrayInitialize(HBuyBuf,     EMPTY_VALUE);
+      ArrayInitialize(HSellBuf,    EMPTY_VALUE);
+      ArrayInitialize(HBuyClrBuf,  0);
+      ArrayInitialize(HSellClrBuf, 0);
+      ObjectsDeleteAll(0, g_hPfx);
+   }
+   if(!g_hOk || rates_total < 3)
+      return;
+
+   //--- опорний ТФ ще не підвантажено — таймер перерахує графік, коли з'явиться
+   if(g_hTF != _Period && iBars(_Symbol, g_hTF) < 100)
+   {
+      if(g_hWait == 0)
+         g_hWait = 1;
+      return;
+   }
+
+   int    cur    = rates_total - 1;
+   int    start  = (prev_calculated == 0) ? 0 : MathMax(prev_calculated - 2, 0);
+   double offset = _Point * 200;
+
+   for(int i = start; i <= cur; i++)
+   {
+      HExitBuf[i]    = EMPTY_VALUE;
+      HBuyBuf[i]     = EMPTY_VALUE;
+      HSellBuf[i]    = EMPTY_VALUE;
+      HBuyClrBuf[i]  = 0;
+      HSellClrBuf[i] = 0;
+      if(prev_calculated > 0)
+         ObjectDelete(0, HMarkName(time[i]));     // перерахунок останніх свічок: H поставимо заново
+
+      datetime day0 = (datetime)(time[i] - (time[i] % 86400));
+      datetime tE   = (datetime)(day0 + H_ENTRY_SEC);
+      datetime tX   = (datetime)(day0 + g_hExitSec);
+
+      // свічка i — остання, що відкрилась до 16:30 / до виходу свого дня
+      bool lastE = (time[i] < tE && (i == cur || time[i + 1] >= tE));
+      bool lastX = (time[i] < tX && (i == cur || time[i + 1] >= tX));
+      if(!lastE && !lastX)
+         continue;
+
+      int    dir = 0;
+      double ep = 0, xp = 0, pts = 0;
+      bool   closed = false;
+      if(!HDay(day0, dir, ep, closed, xp, pts))
+         continue;
+
+      if(lastE)
+      {
+         // на цій же свічці стрілка metka в той самий бік — стрілку H ставимо далі від свічки
+         bool   busy = (dir > 0) ? (BuyBuf[i]  != EMPTY_VALUE || StrongBuyBuf[i]  != EMPTY_VALUE)
+                                 : (SellBuf[i] != EMPTY_VALUE || StrongSellBuf[i] != EMPTY_VALUE);
+         double off  = busy ? offset * 3 : offset;
+         if(dir > 0)
+            HBuyBuf[i]  = low[i]  - off;
+         else
+            HSellBuf[i] = high[i] + off;
+         HMark(time[i], dir > 0 ? HBuyBuf[i] : HSellBuf[i], HArrowColor(dir, 0));
+      }
+
+      if(lastX)
+      {
+         datetime hitT  = 0;
+         double   hitPx = 0;
+         bool took = HTake(day0, dir, ep, hitT, hitPx);
+         if(!took && !closed)
+            continue;                                  // день ще йде, тейк не взято
+
+         // хрестик: тейк — на свічці й ціні тейка; інакше ціна виходу на цій свічці
+         int    xi  = i;
+         double xPx = xp;
+         if(took)
+         {
+            int sh = iBarShift(_Symbol, _Period, hitT, false);
+            int hi = rates_total - 1 - sh;
+            if(sh >= 0 && hi >= 0 && hi <= i)
+               xi = hi;
+            xPx = hitPx;
+         }
+         HExitBuf[xi] = xPx;
+
+         int clr = (took || pts > 0) ? 0 : 1;          // чорна стрілка — день у мінус
+         for(int k = i; k >= 0 && time[k] >= day0; k--)
+         {
+            if(HBuyBuf[k] != EMPTY_VALUE)  { HBuyClrBuf[k]  = clr; ObjectSetInteger(0, HMarkName(time[k]), OBJPROP_COLOR, HArrowColor(1, clr));  break; }
+            if(HSellBuf[k] != EMPTY_VALUE) { HSellClrBuf[k] = clr; ObjectSetInteger(0, HMarkName(time[k]), OBJPROP_COLOR, HArrowColor(-1, clr)); break; }
+         }
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
 int OnCalculate(const int rates_total,
                 const int prev_calculated,
                 const datetime &time[],
@@ -2415,6 +2943,7 @@ int OnCalculate(const int rates_total,
       ArrayInitialize(StrongSellClrBuf, 0);
       start = minStart;
       lastAlertTime = time[rates_total - 1];
+      g_pageChanged = true;   // повний перерахунок (перепідключення, підвантаження історії) скинув кольори — перефарбувати
    }
    else
       start = MathMax(prev_calculated - 2, minStart);
@@ -2705,6 +3234,10 @@ int OnCalculate(const int rates_total,
       if(barRange > atr[i] * 1.8)
          isStrong = true;
 
+      //--- тільки сильні стрілки
+      if(InpStrongOnly && !isStrong)
+         continue;
+
       //--- кулдаун
       bool buyCool = true, sellCool = true;
       for(int j = 1; j <= InpCooldown && (i - j) >= 0; j++)
@@ -2798,7 +3331,7 @@ int OnCalculate(const int rates_total,
    // Окремий прохід ПІСЛЯ основної логіки: додає BUY (RSI < Б) /
    // SELL (RSI > A) лише на вільні бари, зі спейсингом InpCooldown.
    //============================================================
-   if(InpRSIMixEnabled)
+   if(InpRSIMixEnabled && !InpStrongOnly)   // mixed-метки звичайні — при «тільки сильні» не ставимо
    {
       for(int i = start; i <= barLimit; i++)
       {
@@ -2877,6 +3410,9 @@ int OnCalculate(const int rates_total,
       g_pageChanged = false;
       UpdateStatsPanel(rates_total, barLimit, minStart, open, high, low, time);
    }
+
+   //--- стрілки H (правило 16:30), окремо від стрілок metka
+   CalcH(rates_total, prev_calculated, time, high, low);
 
    return(rates_total);
 }

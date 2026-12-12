@@ -23,9 +23,10 @@ input int             InpMaxOrders     = 0;    // Макс. ордерів (0 = 
 input int             InpStepPoints    = 100;  // Пунктів проти попереднього входу до наступного ордера
 input bool            InpFiboGrid          = false; // Фібо-сітка кроку: крок ×Фібоначчі (1,1,2,3,5,8…)
 input bool            InpFiboStepByRepeat  = false; // Фібо-крок тримається InpRepeatLots ордерів (1,1,2,2,3,3…)
-input double          InpProfitLotK    = 0.1;  // Поріг: множник до суми лотів (перший)
-input double          InpProfitCloseK  = 2.0;  // Поріг: додатковий множник (другий)
-input bool            InpAutoClose     = false; // Автозакриття сесії за прибутком (умова вище)
+// Автозакриття сесії поки сховане з параметрів (не input) — логіка лишилась, вимкнена
+double                InpProfitLotK    = 0.1;  // Поріг: множник до суми лотів (перший)
+double                InpProfitCloseK  = 2.0;  // Поріг: додатковий множник (другий)
+bool                  InpAutoClose     = false; // Автозакриття сесії за прибутком (умова вище)
 input bool            InpTotalProfitOn = false; // Закриття всіх по сумарному прибутку: вкл/викл
 input double          InpTotalProfit   = 2.0;   // Сумарний прибуток для закриття ($)
 input int             InpWithdrawDays  = 14;    // [Тест] Знімати прибуток кожні N днів
@@ -58,6 +59,28 @@ datetime g_nextWithdrawTime = 0;
 double   g_totalWithdrawn   = 0;
 bool     g_breach8          = false;   // просадка > A від старту
 bool     g_breach4          = false;   // денна просадка > Б
+
+bool     g_tradeOk          = true;
+
+//+------------------------------------------------------------------+
+// Чи можна зараз слати торгові запити: кнопка Algo Trading у терміналі,
+// галочка "Дозволити алготрейдинг" у властивостях експерта, дозвіл на рахунку.
+// У журнал пишемо лише при зміні стану, а не на кожному тіку. У тестері — завжди так.
+bool CheckTradeAllowed()
+{
+   if(g_isTester) return true;
+   bool ok = TerminalInfoInteger(TERMINAL_TRADE_ALLOWED)
+          && MQLInfoInteger(MQL_TRADE_ALLOWED)
+          && AccountInfoInteger(ACCOUNT_TRADE_EXPERT)
+          && AccountInfoInteger(ACCOUNT_TRADE_ALLOWED);
+   if(ok != g_tradeOk)
+   {
+      g_tradeOk = ok;
+      Print(ok ? "setka: алготрейдинг дозволено — працюю"
+               : "setka: алготрейдинг вимкнено — запитів не шлю");
+   }
+   return ok;
+}
 
 //+------------------------------------------------------------------+
 ENUM_ORDER_TYPE_FILLING DetectFilling()
@@ -390,14 +413,16 @@ void TryOpenNextByPriceStep()
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
 
+   // Порівнюємо з тією ж ціною, за якою відкривається ордер (BUY — ask, SELL — bid).
+   // Інакше при спреді, ширшому за крок (01:00, новини), ордер відкривається на кожному тіку.
    if(g_direction == SETKA_BUY)
    {
-      if(bid > g_last_grid_entry_price - dist)
+      if(ask > g_last_grid_entry_price - dist)
          return;
    }
    else
    {
-      if(ask < g_last_grid_entry_price + dist)
+      if(bid < g_last_grid_entry_price + dist)
          return;
    }
 
@@ -426,9 +451,10 @@ void CreateButton(const string name, int xDist, int yDist, int xSize, int ySize)
 //+------------------------------------------------------------------+
 void UpdateButtons()
 {
+   // напис інвертовано: при сітці BUY кнопка показує SELL і навпаки
    bool isBuy = (g_direction == SETKA_BUY);
-   ObjectSetString(0, BTN_REVERSE, OBJPROP_TEXT, isBuy ? "BUY" : "SELL");
-   ObjectSetInteger(0, BTN_REVERSE, OBJPROP_BGCOLOR, isBuy ? clrDodgerBlue : clrOrangeRed);
+   ObjectSetString(0, BTN_REVERSE, OBJPROP_TEXT, isBuy ? "SELL" : "BUY");
+   ObjectSetInteger(0, BTN_REVERSE, OBJPROP_BGCOLOR, isBuy ? clrOrangeRed : clrDodgerBlue);
 
    ObjectSetString(0, BTN_CLOSE, OBJPROP_TEXT, "CLOSE");
    ObjectSetInteger(0, BTN_CLOSE, OBJPROP_BGCOLOR, clrFireBrick);
@@ -650,6 +676,7 @@ void OnTick()
 {
    UpdateEquityDD();
    TesterEmulation();
+   if(!CheckTradeAllowed()) return;
    CheckSessionProfitAndClose();
    CheckTotalProfitAndClose();
    TryOpenNextByPriceStep();
