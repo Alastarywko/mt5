@@ -227,9 +227,14 @@ const string g_pageBtnMove = "MtkPageMove";
 const string g_pageBtnDD   = "MtkPageDD";
 const string g_pageBtnOpt  = "MtkPageOpt";
 const string g_pageBtnLoss = "MtkPageLoss";
+const string g_pageBtnSep  = "MtkPageSep";
 const string g_toggleBtnName = "MtkToggleBtn";
 int g_statsPage = 1;
 bool g_pageChanged = false;
+//--- чи був хоч один повний прохід OnCalculate після рестарту.
+//    Поки хендлі індикаторів рахуються, OnCalculate виходить достроково,
+//    а буфери стрілок порожні. Таймер не має малювати панель з порожніх буферів.
+bool g_calcDone    = false;
 bool g_statsOn = false;
 const string g_statBtnNow = "MtkStatNow";
 datetime g_statFrom = 0;   // початок вікна статистики — фіксована дата
@@ -272,7 +277,7 @@ bool StatOnLoad()
 int StatPageLoad()
 {
    int pg = (int)GlobalVariableGet(StatKeyPage());
-   return((pg >= 1 && pg <= 5) ? pg : 1);
+   return((pg >= 1 && pg <= 6) ? pg : 1);
 }
 
 void StatStateSave()
@@ -493,6 +498,7 @@ int OnInit()
    g_statsOn      = StatOnLoad();     // було InpShowStats — панель гасла при кожному перезапуску
    g_statsPage    = StatPageLoad();
    g_pageChanged  = true;
+   g_calcDone     = false;
 
    // CRITICAL: reset signal GlobalVars on init so EA never trades on stale
    // signal that was left over from a previous run with different filters
@@ -516,9 +522,12 @@ void OnDeinit(const int reason)
    ObjectDelete(0, g_pageBtnDD);
    ObjectDelete(0, g_pageBtnOpt);
    ObjectDelete(0, g_pageBtnLoss);
+   ObjectDelete(0, g_pageBtnSep);
    ObjectDelete(0, g_toggleBtnName);
    ObjectDelete(0, g_statBtnNow);
    ObjectsDeleteAll(0, g_hPfx);
+   Comment("");
+   ChartRedraw(0);          // інакше видалені обʼєкти лишаються на екрані
    IndicatorRelease(hEmaFast);
    IndicatorRelease(hEmaSlow);
    IndicatorRelease(hATR);
@@ -542,6 +551,7 @@ void OnChartEvent(const int id, const long &lparam,
       else if(sparam == g_pageBtnDD)   newPage = 3;
       else if(sparam == g_pageBtnOpt)  newPage = 4;
       else if(sparam == g_pageBtnLoss) newPage = 5;
+      else if(sparam == g_pageBtnSep)  newPage = 6;
       if(newPage > 0 && newPage != g_statsPage)
       {
          g_statsPage = newPage;
@@ -553,6 +563,7 @@ void OnChartEvent(const int id, const long &lparam,
       ObjectSetInteger(0, g_pageBtnDD,   OBJPROP_STATE, false);
       ObjectSetInteger(0, g_pageBtnOpt,  OBJPROP_STATE, false);
       ObjectSetInteger(0, g_pageBtnLoss, OBJPROP_STATE, false);
+      ObjectSetInteger(0, g_pageBtnSep,  OBJPROP_STATE, false);
    }
    if(id == CHARTEVENT_OBJECT_CLICK && sparam == g_statBtnNow)
    {
@@ -610,9 +621,11 @@ void OnTimer()
       g_pageChanged = true;
    g_lastHour = nowDt.hour;
 
-   if(g_pageChanged)
+   // Поки не було жодного повного проходу OnCalculate, буфери стрілок порожні:
+   // панель вийшла б нульовою, а флаг згас би — і після перерахунку її вже
+   // ніхто не перемалював. Саме так статистика зникала при зміні налаштувань.
+   if(g_pageChanged && g_calcDone)
    {
-      g_pageChanged = false;
       // ArraySize буфера = rates_total останнього OnCalculate. Через iBars() могло
       // виходити інше число — тоді індекси буферів і масивів цін розходилися,
       // і панель рахувала стрілки не з тих барів.
@@ -632,6 +645,7 @@ void OnTimer()
             CopyLow(_Symbol, _Period, 0, bars, tmpL)  == bars &&
             CopyTime(_Symbol, _Period, 0, bars, tmpT)  == bars)
          {
+            g_pageChanged = false;   // гасимо тільки коли справді малюємо
             UpdateStatsPanel(bars, bars - 2, minStart, tmpO, tmpH, tmpL, tmpT);
          }
       }
@@ -1164,6 +1178,157 @@ void SetArrowColor(int bar, int clrIdx)
    if(StrongSellBuf[bar] != EMPTY_VALUE) StrongSellClrBuf[bar] = clrIdx;
 }
 
+//+------------------------------------------------------------------+
+//| Серії програшів для довільної класифікації стрілок.               |
+//| isLoss[] — прапорець "програш" (індекс 0 = найсвіжіша стрілка).   |
+//| streakCnt[1..7] — скільки серій такої довжини (7 = "7+"),         |
+//| gapSum/gapCnt — сума та число розривів після серії такої довжини, |
+//| gapMin — найкоротший розрив більший за 1 (0 = таких не було),    |
+//| gapList — усі розриви по порядку (від старих до нових).           |
+//| breakers[] — стрілки, що РВУТЬ розрив і не рахуються виграшем     |
+//| (для блоку сірих це чорні: вони не прибуткові).                   |
+//+------------------------------------------------------------------+
+void CalcStreakTable(const bool &isLoss[], const bool &breakers[], const int cnt,
+                     int &streakCnt[], double &gapSum[], int &gapCnt[],
+                     int &gapMin[], int &gapList[], int &maxStreak)
+{
+   ArrayInitialize(streakCnt, 0);
+   ArrayInitialize(gapSum, 0);
+   ArrayInitialize(gapCnt, 0);
+   ArrayInitialize(gapMin, 0);
+   ArrayResize(gapList, 0);
+   maxStreak = 0;
+
+   int cur = 0;
+   for(int s = 0; s < cnt; s++)
+   {
+      if(isLoss[s])
+      {
+         cur++;
+         if(cur > maxStreak) maxStreak = cur;
+      }
+      else if(cur > 0)
+      {
+         streakCnt[cur <= 7 ? cur : 7]++;
+         cur = 0;
+      }
+   }
+   if(cur > 0)
+      streakCnt[cur <= 7 ? cur : 7]++;
+
+   //--- середній розрив між сериями (хронологічно: від старих до нових)
+   int runLoss = 0, pendingIdx = 0, gapWins = 0;
+   for(int s = cnt - 1; s >= 0; s--)
+   {
+      if(isLoss[s])
+      {
+         if(runLoss == 0 && pendingIdx > 0)
+         {
+            gapSum[pendingIdx] += gapWins;
+            gapCnt[pendingIdx]++;
+            if(gapWins > 1 && (gapMin[pendingIdx] == 0 || gapWins < gapMin[pendingIdx]))
+               gapMin[pendingIdx] = gapWins;
+            int gl = ArraySize(gapList);
+            ArrayResize(gapList, gl + 1);
+            gapList[gl] = gapWins;
+            pendingIdx = 0;
+         }
+         runLoss++;
+      }
+      else if(breakers[s])
+      {
+         //--- перервало розрив: не виграш, лічильник з нуля
+         if(runLoss > 0)
+         {
+            pendingIdx = runLoss <= 7 ? runLoss : 7;
+            runLoss    = 0;
+         }
+         gapWins = 0;
+      }
+      else
+      {
+         if(runLoss > 0)
+         {
+            pendingIdx = runLoss <= 7 ? runLoss : 7;
+            runLoss    = 0;
+            gapWins    = 0;
+         }
+         gapWins++;
+      }
+   }
+}
+
+//+------------------------------------------------------------------+
+//| Виписує всі розриви (він-стріки) у рядок через кому.              |
+//+------------------------------------------------------------------+
+void DrawGapList(const string pfx, const string lbl, const color clr,
+                 const int x, int &y, const int &gaps[], const bool uniq = false)
+{
+   int src[];
+   ArrayCopy(src, gaps);
+   if(uniq && ArraySize(src) > 1)
+   {
+      ArraySort(src);
+      int w = 1;
+      for(int i = 1; i < ArraySize(src); i++)
+         if(src[i] != src[w - 1]) src[w++] = src[i];
+      ArrayResize(src, w);
+   }
+   int n = ArraySize(src);
+   if(n <= 0)
+   {
+      DrawStatLabel(pfx + "0", lbl + " --", clr, y, CORNER_LEFT_UPPER, 9, x);
+      y += 20;
+      return;
+   }
+   int perLine = 40;
+   int line    = 0;
+   for(int i = 0; i < n; i += perLine)
+   {
+      string txt = (line == 0) ? lbl + " " : "         ";
+      for(int k = i; k < n && k < i + perLine; k++)
+      {
+         txt += IntegerToString(src[k]);
+         if(k < n - 1) txt += ", ";
+      }
+      DrawStatLabel(pfx + IntegerToString(line), txt, clr, y,
+                    CORNER_LEFT_UPPER, 9, x);
+      y += 14;
+      line++;
+   }
+   y += 6;
+}
+
+//+------------------------------------------------------------------+
+//| Малює таблицю серій (streak / count / avg win) у колонці x.       |
+//+------------------------------------------------------------------+
+void DrawStreakTable(const string pfx, const string title, const color titleClr,
+                     const int x, const int yTop,
+                     const int &streakCnt[], const double &gapSum[],
+                     const int &gapCnt[], const int &gapMin[], const int maxStreak)
+{
+   int y = yTop;
+   DrawStatLabel(pfx + "T", title, titleClr, y, CORNER_LEFT_UPPER, 9, x);
+   y += 16;
+   DrawStatLabel(pfx + "H", "streak    count    avg win  min>1", clrGray, y,
+                 CORNER_LEFT_UPPER, 9, x);
+   y += 14;
+   for(int k = 1; k <= 7; k++)
+   {
+      string lbl = k < 7 ? StringFormat("  %d", k) : " 7+";
+      string gapStr = gapCnt[k] > 0
+         ? StringFormat("%.1f", gapSum[k] / gapCnt[k])
+         : "--";
+      string minStr = gapMin[k] > 0 ? IntegerToString(gapMin[k]) : "--";
+      DrawStatLabel(pfx + IntegerToString(k),
+         StringFormat("%s        %-9d%-9s%s", lbl, streakCnt[k], gapStr, minStr),
+         clrBlack, y, CORNER_LEFT_UPPER, 9, x);
+      y += 14;
+   }
+   DrawStatLabel(pfx + "M", StringFormat("max streak: %d", maxStreak),
+                 titleClr, y, CORNER_LEFT_UPPER, 9, x);
+}
+
 void UpdateStatsPanel(const int rates_total, const int barLimit, const int minStart,
                       const double &open[], const double &high[], const double &low[],
                       const datetime &time[])
@@ -1290,7 +1455,10 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
             }
          }
          if(hit && InpStatPullback > 0 && (entry - minLoBeforeHit) >= pullbackDist)
+         {
             sigPullback[s] = true;
+            hit = false;          // сієна = програш у великій статистиці
+         }
          if(hit)
          {
             double fullBuyMfe = (maxHi - entry) / _Point;
@@ -1359,7 +1527,10 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
             }
          }
          if(hit && InpStatPullback > 0 && (maxHiBeforeHit - entry) >= pullbackDist)
+         {
             sigPullback[s] = true;
+            hit = false;          // сієна = програш у великій статистиці
+         }
          if(hit)
          {
             double fullSellMfe = (entry - minLo) / _Point;
@@ -1488,6 +1659,7 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
       ObjectDelete(0, g_pageBtnDD);
       ObjectDelete(0, g_pageBtnOpt);
       ObjectDelete(0, g_pageBtnLoss);
+      ObjectDelete(0, g_pageBtnSep);
       ObjectDelete(0, g_statBtnNow);
    }
 
@@ -1497,15 +1669,15 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
       SetArrowColor(sigBars[s], 0);
    for(int s = 1; s < sigCount; s++)
    {
-      if(!sigHit[s])
+      if(sigPullback[s])
+         SetArrowColor(sigBars[s], 2);
+      else if(!sigHit[s])
       {
          if(sigSilver[s])
             SetArrowColor(sigBars[s], 3);
          else
             SetArrowColor(sigBars[s], 1);
       }
-      else if(sigPullback[s])
-         SetArrowColor(sigBars[s], 2);
    }
 
    //--- діагностика: рядок у журнал Експерти, лише коли щось реально змінилося
@@ -1526,7 +1698,7 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
 
    //--- counters + P&L in top-left corner
    {
-      int cntProfit = 0, cntLoss = 0;
+      int cntProfit = 0, cntLoss = 0, cntSilver = 0;
       double totalPL = 0;
       for(int s = 1; s < sigCount; s++)
       {
@@ -1545,6 +1717,7 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
          else if(sigHit[s] || sigSilver[s])
          {
             cntProfit++;
+            if(sigSilver[s]) cntSilver++;
             totalPL += InpStatTarget;
          }
          else
@@ -1564,7 +1737,7 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
       ObjectSetInteger(0, nm1, OBJPROP_CORNER, CORNER_LEFT_UPPER);
       ObjectSetInteger(0, nm1, OBJPROP_XDISTANCE, 15);
       ObjectSetInteger(0, nm1, OBJPROP_YDISTANCE, 30);
-      ObjectSetString(0, nm1, OBJPROP_TEXT, StringFormat("Profit: %d", cntProfit));
+      ObjectSetString(0, nm1, OBJPROP_TEXT, StringFormat("Profit: %d (silver %d)", cntProfit, cntSilver));
       ObjectSetString(0, nm1, OBJPROP_FONT, "Arial Bold");
       ObjectSetInteger(0, nm1, OBJPROP_FONTSIZE, 10);
       ObjectSetInteger(0, nm1, OBJPROP_COLOR, clrBlack);
@@ -1828,12 +2001,12 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    ObjectSetInteger(0, g_toggleBtnName, OBJPROP_SELECTABLE, false);
 
    //--- pagination buttons
-   string pageBtns[] = {g_pageBtnMain, g_pageBtnMove, g_pageBtnDD, g_pageBtnOpt, g_pageBtnLoss};
-   string pageLbls[] = {"Main", "Move", "Drawdown", "Optimal", "Loss"};
-   int    pageNums[] = {1, 2, 3, 4, 5};
-   int    btnW[]     = {60, 60, 90, 75, 55};
+   string pageBtns[] = {g_pageBtnMain, g_pageBtnMove, g_pageBtnDD, g_pageBtnOpt, g_pageBtnLoss, g_pageBtnSep};
+   string pageLbls[] = {"Main", "Move", "Drawdown", "Optimal", "Loss", "Sep loss"};
+   int    pageNums[] = {1, 2, 3, 4, 5, 6};
+   int    btnW[]     = {60, 60, 90, 75, 55, 70};
    int    btnX       = 165;
-   for(int pb = 0; pb < 5; pb++)
+   for(int pb = 0; pb < 6; pb++)
    {
       ObjectDelete(0, pageBtns[pb]);
       ObjectCreate(0, pageBtns[pb], OBJ_BUTTON, 0, 0, 0);
@@ -2435,105 +2608,23 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
    }
    if(minWinStreak == 999999) minWinStreak = 0;
 
-   // --- середнє число прибуткових стрілок між чорними сериями (хронологічно) ---
-   double streakGapSum[8];
-   int    streakGapCnt[8];
-   ArrayInitialize(streakGapSum, 0);
-   ArrayInitialize(streakGapCnt, 0);
-   {
-      int runLoss    = 0;   // поточна серія чорних
-      int pendingIdx = 0;   // довжина попередньої серії чорних (чекає розриву)
-      int gapWins    = 0;   // прибуткові стрілки після неї
-      for(int s = sigCount - 1; s >= 0; s--)   // від старих до нових
-      {
-         if(!sigHit[s])
-         {
-            if(runLoss == 0 && pendingIdx > 0)
-            {
-               streakGapSum[pendingIdx] += gapWins;
-               streakGapCnt[pendingIdx]++;
-               pendingIdx = 0;
-            }
-            runLoss++;
-         }
-         else
-         {
-            if(runLoss > 0)
-            {
-               pendingIdx = runLoss <= 7 ? runLoss : 7;
-               runLoss    = 0;
-               gapWins    = 0;
-            }
-            gapWins++;
-         }
-      }
-   }
-
-   int p5xL = 15;
-   int p5xH = 365;
+   int p5xH = 15;
    int p5xW = 15;
-   int yL = y5;
    int yH = y5;
    int yW = y5;
 
-   // Left: CONSECUTIVE LOSSES
-   DrawStatLabel(g_statPfx + "P5L", "──── CONSECUTIVE LOSSES ────", clrRed, yL,
-                 CORNER_LEFT_UPPER, 9, p5xL);
-   // Middle: LOSSES BY HOUR
+   // Left: LOSSES BY HOUR
    DrawStatLabel(g_statPfx + "P5HH", "──── LOSSES BY HOUR BUY ────", clrGreen, yH,
                  CORNER_LEFT_UPPER, 9, p5xH);
    // Right: CONSECUTIVE WINS
    DrawStatLabel(g_statPfx + "P5W", "──── CONSECUTIVE WINS ────", clrGreen, yW,
                  CORNER_RIGHT_UPPER, 9, p5xW);
-   yL += 16; yH += 16; yW += 16;
+   yH += 16; yW += 16;
 
-   DrawStatLabel(g_statPfx + "P5LH", "streak    count    avg win", clrGray, yL, CORNER_LEFT_UPPER, 9, p5xL);
    DrawStatLabel(g_statPfx + "P5HD", "hour        count     %", clrGray, yH,
                  CORNER_LEFT_UPPER, 9, p5xH);
    DrawStatLabel(g_statPfx + "P5WH", "streak    count", clrGray, yW, CORNER_RIGHT_UPPER, 9, p5xW);
-   yL += 14; yH += 14; yW += 14;
-
-   for(int k = 1; k <= 7; k++)
-   {
-      string lbl = k < 7 ? StringFormat("  %d", k) : " 7+";
-      string gapStr = streakGapCnt[k] > 0
-         ? StringFormat("%.1f", streakGapSum[k] / streakGapCnt[k])
-         : "--";
-      DrawStatLabel(g_statPfx + "P5L" + IntegerToString(k),
-         StringFormat("%s        %-9d%s", lbl, lossStreakCnt[k], gapStr),
-         clrBlack, yL, CORNER_LEFT_UPPER, 9, p5xL);
-      yL += 14;
-   }
-   DrawStatLabel(g_statPfx + "P5LM",
-      StringFormat("max streak: %d", maxLossStreak),
-      clrRed, yL, CORNER_LEFT_UPPER, 9, p5xL);
-   yL += 22;
-
-   // Loss streak distribution by hour (columns = streak 2..7, rows = hours)
-   DrawStatLabel(g_statPfx + "P5DH", "──── LOSS STREAK BY HOUR ────", clrRed, yL,
-                 CORNER_LEFT_UPPER, 9, p5xL);
-   yL += 16;
-
-   // header row: streak numbers
-   string dHdr = "      2   3   4   5   6  7+";
-   DrawStatLabel(g_statPfx + "P5DHH", dHdr, clrGray, yL, CORNER_LEFT_UPPER, 9, p5xL);
-   yL += 14;
-
-   for(int h = 0; h < 24; h++)
-   {
-      bool hasData = false;
-      for(int k = 2; k <= 7; k++)
-         if(lossStreakHrs[k][h] > 0) hasData = true;
-      if(!hasData) continue;
-
-      DrawStatLabel(g_statPfx + "P5DL" + IntegerToString(h),
-         StringFormat("%2dh  %3d %3d %3d %3d %3d %3d",
-            h,
-            lossStreakHrs[2][h], lossStreakHrs[3][h], lossStreakHrs[4][h],
-            lossStreakHrs[5][h], lossStreakHrs[6][h], lossStreakHrs[7][h]),
-         clrBlack, yL, CORNER_LEFT_UPPER, 9, p5xL);
-      yL += 14;
-   }
+   yH += 14; yW += 14;
 
    // Middle: LOSSES BY HOUR BUY
    int p5xHS = p5xH + 310;
@@ -2591,6 +2682,121 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
       clrGreen, yW, CORNER_RIGHT_UPPER, 9, p5xW);
 
    } // end page 5
+   else if(g_statsPage == 6)
+   {
+   //=== PAGE 6: серії окремо — всі / сірі / чорні ===
+   int y6 = 40;
+   DrawStatLabel(g_statPfx + "P6H",
+      StringFormat("SEP LOSS  %d sig / %s - %s", sigCount,
+                   TimeToString(g_statFrom, TIME_DATE|TIME_MINUTES),
+                   TimeToString(g_statTo,   TIME_DATE|TIME_MINUTES)), clrBlack, y6);
+   y6 += 22;
+
+   bool lossAll[], lossSil[], lossBlk[];
+   ArrayResize(lossAll, sigCount);
+   ArrayResize(lossSil, sigCount);
+   ArrayResize(lossBlk, sigCount);
+   int totAll = 0, totSil = 0, totBlk = 0;
+   for(int s = 0; s < sigCount; s++)
+   {
+      lossAll[s] = !sigHit[s];
+      lossSil[s] =  sigSilver[s];
+      lossBlk[s] = (!sigHit[s] && !sigSilver[s]);
+      if(lossAll[s]) totAll++;
+      if(lossSil[s]) totSil++;
+      if(lossBlk[s]) totBlk++;
+   }
+
+   int    cntA[8], cntS[8], cntB[8];
+   double gsA[8],  gsS[8],  gsB[8];
+   int    gcA[8],  gcS[8],  gcB[8];
+   int    gmA[8],  gmS[8],  gmB[8];
+   int    glA[],   glS[],   glB[];
+   bool   noBrk[];
+   ArrayResize(noBrk, sigCount);
+   ArrayInitialize(noBrk, false);
+   int    mxA = 0, mxS = 0, mxB = 0;
+   CalcStreakTable(lossAll, noBrk,   sigCount, cntA, gsA, gcA, gmA, glA, mxA);
+   CalcStreakTable(lossSil, lossBlk, sigCount, cntS, gsS, gcS, gmS, glS, mxS);
+   CalcStreakTable(lossBlk, noBrk,   sigCount, cntB, gsB, gcB, gmB, glB, mxB);
+
+   DrawStreakTable(g_statPfx + "P6A",
+      StringFormat("──── ALL (silver+black): %d ────", totAll), clrRed,
+      15, y6, cntA, gsA, gcA, gmA, mxA);
+   DrawStreakTable(g_statPfx + "P6S",
+      StringFormat("──── SILVER ONLY: %d ────", totSil), C'130,130,130',
+      300, y6, cntS, gsS, gcS, gmS, mxS);
+   DrawStreakTable(g_statPfx + "P6B",
+      StringFormat("──── BLACK ONLY: %d ────", totBlk), clrBlack,
+      585, y6, cntB, gsB, gcB, gmB, mxB);
+
+   //--- розподіл програшів усередині серій по годинах (сірі + чорні)
+   int lossHrs6[8][24];
+   ArrayInitialize(lossHrs6, 0);
+   {
+      int curHrs6[24];
+      ArrayInitialize(curHrs6, 0);
+      int run6 = 0;
+      for(int s = 0; s < sigCount; s++)
+      {
+         MqlDateTime md6;
+         TimeToStruct(time[sigBars[s]], md6);
+         if(lossAll[s])
+         {
+            run6++;
+            curHrs6[md6.hour]++;
+         }
+         else if(run6 > 0)
+         {
+            int idx6 = run6 <= 7 ? run6 : 7;
+            for(int h = 0; h < 24; h++)
+            {
+               lossHrs6[idx6][h] += curHrs6[h];
+               curHrs6[h] = 0;
+            }
+            run6 = 0;
+         }
+      }
+      if(run6 > 0)
+      {
+         int idx6 = run6 <= 7 ? run6 : 7;
+         for(int h = 0; h < 24; h++)
+            lossHrs6[idx6][h] += curHrs6[h];
+      }
+   }
+
+   int yH6 = y6 + 150;
+   DrawStatLabel(g_statPfx + "P6DH", "──── LOSS STREAK BY HOUR ────", clrRed, yH6,
+                 CORNER_LEFT_UPPER, 9, 15);
+   yH6 += 16;
+   DrawStatLabel(g_statPfx + "P6DHH", "      2   3   4   5   6  7+", clrGray, yH6,
+                 CORNER_LEFT_UPPER, 9, 15);
+   yH6 += 14;
+   for(int h = 0; h < 24; h++)
+   {
+      bool hasData6 = false;
+      for(int k = 2; k <= 7; k++)
+         if(lossHrs6[k][h] > 0) hasData6 = true;
+      if(!hasData6) continue;
+
+      DrawStatLabel(g_statPfx + "P6DL" + IntegerToString(h),
+         StringFormat("%2dh  %3d %3d %3d %3d %3d %3d",
+            h,
+            lossHrs6[2][h], lossHrs6[3][h], lossHrs6[4][h],
+            lossHrs6[5][h], lossHrs6[6][h], lossHrs6[7][h]),
+         clrBlack, yH6, CORNER_LEFT_UPPER, 9, 15);
+      yH6 += 14;
+   }
+
+   //--- усі він-стріки у рядок, від старих до нових
+   yH6 += 22;
+   DrawStatLabel(g_statPfx + "P6WSH", "──── WIN STREAKS ────", clrGreen, yH6,
+                 CORNER_LEFT_UPPER, 9, 15);
+   yH6 += 16;
+   DrawGapList(g_statPfx + "P6WS", "SILVER:", C'130,130,130', 15, yH6, glS, true);
+   DrawGapList(g_statPfx + "P6WB", "BLACK: ", clrBlack,       15, yH6, glB);
+
+   } // end page 6
 
    } // end if(g_statsOn)
 
@@ -3403,6 +3609,14 @@ int OnCalculate(const int rates_total,
    {
       g_pageChanged = true;
       g_prelossBar = -1;
+   }
+
+   //--- перший повний прохід після рестарту: буфери щойно заповнені справжніми
+   //    стрілками, панель треба перемалювати вже з ними
+   if(!g_calcDone)
+   {
+      g_calcDone    = true;
+      g_pageChanged = true;
    }
 
    if(g_pageChanged)
