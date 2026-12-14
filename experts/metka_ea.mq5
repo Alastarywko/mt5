@@ -12,13 +12,13 @@
 //═══════════════════════════════════════════════════════════════
 // ОСНОВНІ ПАРАМЕТРИ
 //═══════════════════════════════════════════════════════════════
-input double InpLotSize       = 1.0;    // Лот
+input double InpLotSize       = 1.0;    // Лот (фіксований)
+input bool   InpRiskLot       = false;  // Лот = % від балансу (ризик по стопу)
 input int    InpTP            = 100;    // Take Profit (пунктів)
 input int    InpSL            = 7000;   // Stop Loss (пунктів)
 input bool   InpDirectBuy     = true;   // Прямий BUY (фолс = відкривати SELL на BUY сигнал)
 input bool   InpDirectSell    = true;   // Прямий SELL (фолс = відкривати BUY на SELL сигнал)
 
-input ulong  InpMagic         = 202612; // Magic number
 input bool   InpTradeBuy      = true;   // Торгувати BUY сигнали
 input bool   InpTradeSell     = true;   // Торгувати SELL сигнали
 input bool   InpTradeStrongBuy  = true;  // Торгувати сильні BUY
@@ -46,6 +46,36 @@ int    InpPendingOffset = 30;     // Відкладений: відступ (п�
 input bool   InpTrailing      = false;  // Трейлінг стоп: вкл/викл
 input int    InpTrailActivate = 100;    // Трейлінг: активація (пунктів прибутку)
 input int    InpTrailStep     = 10;     // Трейлінг: розмір (пунктів)
+
+//--- Лот від балансу: скільки відсотків балансу втрачаємо, якщо стоп.
+//    Параметром не виношу — порогу місце в коді. 2% — класична межа.
+const double RISK_PCT = 2.0;
+
+//═══════════════════════════════════════════════════════════════
+// MAGIC NUMBER — присвоюється сам
+//═══════════════════════════════════════════════════════════════
+//--- Параметром не виношу: номер — не налаштування, а підпис копії.
+//    Беремо її з символу й таймфрейму графіка, тому після
+//    перезапуску терміналу той самий графік отримує той самий номер
+//    і радник не втрачає свої позиції. Різні графіки — різні номери,
+//    копії не чіпають чужих позицій і ордерів.
+const ulong MAGIC_BASE = 202612000000;
+
+ulong MakeMagic()
+{
+   string key = _Symbol + "|" + IntegerToString((int)_Period);
+   ulong  h   = 0xcbf29ce484222325;          // FNV-1a 64: offset basis
+   int    n   = StringLen(key);
+   for(int i = 0; i < n; i++)
+   {
+      h ^= (ulong)StringGetCharacter(key, i);
+      h *= 0x100000001b3;                   // FNV-1a 64: prime
+   }
+   return(MAGIC_BASE + h % 1000000);         // 202612000000..202612999999
+}
+
+ulong    g_magic = 0;            // номер цієї копії
+string   g_gvKey = "";           // своя комірка часу останнього сигналу
 
 CTrade   trade;
 int      hIndicator;
@@ -109,9 +139,73 @@ datetime FindLastExistingSignalTime()
 }
 
 //+------------------------------------------------------------------+
+//| Лот під ризик RISK_PCT% балансу при стопі slPoints.               |
+//| Вимкнено або стопа немає — повертає фіксований лот.               |
+//| Зверху обмежено вільною маржею (90%), щоб не ловити 10019.        |
+//+------------------------------------------------------------------+
+double CalcLot(const int slPoints, const double fixedLot)
+{
+   if(!InpRiskLot)
+      return(fixedLot);
+
+   if(slPoints <= 0)
+   {
+      Print("metka_ea: лот від балансу потребує стопа (SL=0) — беру фіксований ", fixedLot);
+      return(fixedLot);
+   }
+
+   double minLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double maxLot = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double step   = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(step <= 0) step = (minLot > 0 ? minLot : 0.01);
+
+   //--- збиток на 1 лот, якщо ціна пройде стоп
+   double tickVal  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double tickSize = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(tickVal <= 0 || tickSize <= 0)
+   {
+      Print("metka_ea: немає tick value/size — беру фіксований лот ", fixedLot);
+      return(fixedLot);
+   }
+   double lossPerLot = slPoints * _Point / tickSize * tickVal;
+   if(lossPerLot <= 0)
+      return(fixedLot);
+
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double lot     = MathFloor(balance * RISK_PCT / 100.0 / lossPerLot / step) * step;
+
+   //--- стеля по вільній маржі
+   double marginPerLot = 0;
+   double price = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(OrderCalcMargin(ORDER_TYPE_BUY, _Symbol, 1.0, price, marginPerLot) && marginPerLot > 0)
+   {
+      double byMargin = MathFloor(AccountInfoDouble(ACCOUNT_MARGIN_FREE) * 0.9
+                                  / marginPerLot / step) * step;
+      if(byMargin < lot) lot = byMargin;
+   }
+
+   if(lot < minLot) lot = minLot;   // нижче мінімуму торгувати нічим
+   if(lot > maxLot) lot = maxLot;
+   lot = NormalizeDouble(lot, 2);
+
+   double realPct = (balance > 0 ? 100.0 * lot * lossPerLot / balance : 0);
+   PrintFormat("metka_ea: лот %.2f — ризик %.1f%% від балансу %.2f (стоп %d пт = %.2f на лот)",
+               lot, realPct, balance, slPoints, lossPerLot);
+   if(realPct > RISK_PCT * 1.5)
+      PrintFormat("metka_ea: УВАГА — мінімальний лот %.2f ризикує %.1f%%, а цілі %.1f%%",
+                  minLot, realPct, RISK_PCT);
+
+   return(lot);
+}
+
+//+------------------------------------------------------------------+
 int OnInit()
 {
-   trade.SetExpertMagicNumber(InpMagic);
+   g_magic = MakeMagic();
+   g_gvKey = "MetkaEA_LastSig_" + IntegerToString((long)g_magic);
+   trade.SetExpertMagicNumber(g_magic);
+   Print("metka_ea: magic ", g_magic, " — присвоєно автоматично (",
+         _Symbol, " ", EnumToString((ENUM_TIMEFRAMES)_Period), ")");
    trade.SetDeviationInPoints(20);
    trade.SetTypeFilling(DetectFilling());
 
@@ -122,7 +216,7 @@ int OnInit()
    else
       Print("metka_ea: індикатор знайдено, SL=", InpSL, " TP=", InpTP,
             " pending=", InpPending, " trailing=", InpTrailing);
-   datetime savedTime = (datetime)GlobalVariableGet("MetkaEA_LastSigTime");
+   datetime savedTime = (datetime)GlobalVariableGet(g_gvKey);
    datetime foundTime = FindLastExistingSignalTime();
    lastSignalTime = MathMax(savedTime, foundTime);
    Print("metka_ea: skip existing signals before ", lastSignalTime,
@@ -195,7 +289,7 @@ void OnTick()
       PrintFormat("metka_ea: SKIP (strong filter) sigTime=%s dir=%d StrongBuy=%d StrongSell=%d",
                   TimeToString(sigTime), sigDir, InpTradeStrongBuy, InpTradeStrongSell);
       lastSignalTime = sigTime;
-      GlobalVariableSet("MetkaEA_LastSigTime", (double)lastSignalTime);
+      GlobalVariableSet(g_gvKey, (double)lastSignalTime);
       return;
    }
 
@@ -221,12 +315,12 @@ void OnTick()
                   TimeToString(sigTime), sigDir,
                   InpTradeBuy, InpTradeSell, InpDirectBuy, InpDirectSell);
       lastSignalTime = sigTime;
-      GlobalVariableSet("MetkaEA_LastSigTime", (double)lastSignalTime);
+      GlobalVariableSet(g_gvKey, (double)lastSignalTime);
       return;
    }
 
    lastSignalTime = sigTime;
-   GlobalVariableSet("MetkaEA_LastSigTime", (double)lastSignalTime);
+   GlobalVariableSet(g_gvKey, (double)lastSignalTime);
 
    PrintFormat("metka_ea: SIGNAL sigTime=%s dir=%d openBuy=%d openSell=%d",
                TimeToString(sigTime), sigDir, doOpenBuy, doOpenSell);
@@ -269,7 +363,7 @@ void OnTick()
 void OpenBuy()
 {
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
-   double lot = InpLotSize;
+   double lot = CalcLot(InpSL, InpLotSize);
 
    if(InpPending)
    {
@@ -298,7 +392,7 @@ void OpenBuy()
 void OpenSell()
 {
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
-   double lot = InpLotSize;
+   double lot = CalcLot(InpSL, InpLotSize);
 
    if(InpPending)
    {
@@ -330,10 +424,11 @@ void OpenCounterBuy()
    double sl = InpCounterSL > 0 ? NormalizeDouble(ask - InpCounterSL * _Point, _Digits) : 0;
    double tp = InpCounterTP > 0 ? NormalizeDouble(ask + InpCounterTP * _Point, _Digits) : 0;
 
-   if(!trade.Buy(InpCounterLot, _Symbol, ask, sl, tp, "Metka COUNTER BUY"))
+   double lot = CalcLot(InpCounterSL, InpCounterLot);
+   if(!trade.Buy(lot, _Symbol, ask, sl, tp, "Metka COUNTER BUY"))
       PrintFormat("COUNTER BUY FAIL: %d %s", trade.ResultRetcode(), trade.ResultComment());
    else
-      PrintFormat("metka_ea: COUNTER BUY @ %.2f SL=%.2f TP=%.2f", ask, sl, tp);
+      PrintFormat("metka_ea: COUNTER BUY @ %.2f SL=%.2f TP=%.2f lot=%.2f", ask, sl, tp, lot);
 }
 
 //+------------------------------------------------------------------+
@@ -343,10 +438,11 @@ void OpenCounterSell()
    double sl = InpCounterSL > 0 ? NormalizeDouble(bid + InpCounterSL * _Point, _Digits) : 0;
    double tp = InpCounterTP > 0 ? NormalizeDouble(bid - InpCounterTP * _Point, _Digits) : 0;
 
-   if(!trade.Sell(InpCounterLot, _Symbol, bid, sl, tp, "Metka COUNTER SELL"))
+   double lot = CalcLot(InpCounterSL, InpCounterLot);
+   if(!trade.Sell(lot, _Symbol, bid, sl, tp, "Metka COUNTER SELL"))
       PrintFormat("COUNTER SELL FAIL: %d %s", trade.ResultRetcode(), trade.ResultComment());
    else
-      PrintFormat("metka_ea: COUNTER SELL @ %.2f SL=%.2f TP=%.2f", bid, sl, tp);
+      PrintFormat("metka_ea: COUNTER SELL @ %.2f SL=%.2f TP=%.2f lot=%.2f", bid, sl, tp, lot);
 }
 
 //+------------------------------------------------------------------+
@@ -355,7 +451,7 @@ void ManageTrailing()
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       if(PositionGetSymbol(i) != _Symbol) continue;
-      if(PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != g_magic) continue;
 
       long   type     = PositionGetInteger(POSITION_TYPE);
       double openPr   = PositionGetDouble(POSITION_PRICE_OPEN);
@@ -399,7 +495,7 @@ bool HasOpenPosition()
    for(int i = PositionsTotal() - 1; i >= 0; i--)
    {
       if(PositionGetSymbol(i) != _Symbol) continue;
-      if(PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != g_magic) continue;
       return true;
    }
    return false;
@@ -413,7 +509,7 @@ void DeletePendingOrders()
       ulong ticket = OrderGetTicket(i);
       if(ticket == 0) continue;
       if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
-      if(OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      if((ulong)OrderGetInteger(ORDER_MAGIC) != g_magic) continue;
       trade.OrderDelete(ticket);
    }
 }
