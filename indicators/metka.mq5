@@ -120,6 +120,8 @@ double                 InpMACDB       = 0.0;            // ── MACD: порі
 //═══════════════════════════════════════════════════════════════
 // ФІЛЬТР RSI — пороги по значенню RSI (14)
 //═══════════════════════════════════════════════════════════════
+input bool             InpATRFilter      = false;       // ── ATR-фільтр: вкл/викл
+input int              InpATRMinPts      = 1000;        // ── ATR-фільтр: мінімальний ATR, пунктів
 input bool             InpRSIFiltEnabled = false;       // ── RSI-фільтр: вкл/викл
 input double           InpRSIA           = 55.0;        // ── RSI: поріг A — SELL якщо RSI > A
 input double           InpRSIB           = 45.0;        // ── RSI: поріг Б — BUY якщо RSI < Б
@@ -159,6 +161,18 @@ string       InpLegend3 = "";  // ▶ Gray = профіт за N меток, в�
 string       InpLegend4 = "";  // ▶ Чорний = не дійшла або відкат >= порогу
 
 //═══════════════════════════════════════════════════════════════
+//  ГОДИНИ РОБОТИ
+//  Через кому години, у які метки виставляються: "0,2,7" = тільки
+//  бари 00:00-00:59, 02:00-02:59 і 07:00-07:59 за часом сервера.
+//  Діапазон теж можна: "7-11,15" = 07,08,09,10,11,15. За замовчуванням
+//  стоять усі 24 години — зайві просто прибрати зі списку.
+//  Порожній рядок = працюємо цілу добу (щоб випадково стертий рядок
+//  не вимкнув індикатор мовчки).
+//  У години поза списком метки не ставляться і пре-сигнал мовчить.
+//═══════════════════════════════════════════════════════════════
+input string InpWorkHours = "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23"; // Години роботи (0-23)
+
+//═══════════════════════════════════════════════════════════════
 //  ГОДИНИ БЕЗ ТОРГІВЛІ
 //  Порожньо = торгуємо цілу добу. Інакше через кому години або
 //  діапазони: "1-5,13,20-24". Година N = бари N:00–N:59 за часом
@@ -184,6 +198,14 @@ string       InpNoTradeHours = "";  // Години без торгівлі (н�
 input bool   InpHArrows      = false;  // Стрілки H (правило 16:30)
 
 bool g_noTrade[24];
+bool g_work[24];
+
+//--- година закрита: або в списку "без торгівлі", або поза "годинами роботи"
+bool HourOff(const datetime barTime)
+{
+   int h = (int)((barTime / 3600) % 24);
+   return(g_noTrade[h] || !g_work[h]);
+}
 
 double BuyBuf[], SellBuf[];
 double StrongBuyBuf[], StrongSellBuf[];
@@ -231,6 +253,8 @@ const string g_pageBtnSep  = "MtkPageSep";
 const string g_toggleBtnName = "MtkToggleBtn";
 int g_statsPage = 1;
 bool g_pageChanged = false;
+//--- скільки стрілок зняв ATR-фільтр за останній повний прохід.
+int  g_atrCut = 0;
 //--- чи був хоч один повний прохід OnCalculate після рестарту.
 //    Поки хендлі індикаторів рахуються, OnCalculate виходить достроково,
 //    а буфери стрілок порожні. Таймер не має малювати панель з порожніх буферів.
@@ -326,9 +350,9 @@ ENUM_TIMEFRAMES AutoHTF(ENUM_TIMEFRAMES tf)
 //| містить сміття — тоді індикатор не стартує, щоб користувач не     |
 //| торгував із мовчки проігнорованим фільтром.                       |
 //+------------------------------------------------------------------+
-bool ParseNoTradeHours(const string src)
+bool ParseHourList(const string src, bool &mask[])
 {
-   ArrayInitialize(g_noTrade, false);
+   ArrayInitialize(mask, false);
 
    string s = src;
    StringTrimLeft(s);
@@ -379,7 +403,7 @@ bool ParseNoTradeHours(const string src)
       int h = from;
       for(int guard = 0; guard < 24; guard++)
       {
-         g_noTrade[h] = true;
+         mask[h] = true;
          if(h == to) break;
          h = (h + 1) % 24;                // діапазон через північ
       }
@@ -388,11 +412,11 @@ bool ParseNoTradeHours(const string src)
 }
 
 //+------------------------------------------------------------------+
-string NoTradeHoursToString()
+string HourMaskToString(const bool &mask[])
 {
    string out = "";
    for(int h = 0; h < 24; h++)
-      if(g_noTrade[h])
+      if(mask[h])
          out += (StringLen(out) ? "," : "") + StringFormat("%02d", h);
    return(StringLen(out) ? out : "немає");
 }
@@ -483,14 +507,41 @@ int OnInit()
 
    IndicatorSetString(INDICATOR_SHORTNAME, "Metka v28");
 
-   if(!ParseNoTradeHours(InpNoTradeHours))
+   if(!ParseHourList(InpNoTradeHours, g_noTrade))
    {
       PrintFormat("Metka: не розібрав \"Години без торгівлі\" = \"%s\". "
                   "Формат: 1-5,13,20-24 (години 0..24, 24 = північ).",
                   InpNoTradeHours);
       return(INIT_PARAMETERS_INCORRECT);
    }
-   PrintFormat("Metka: години без торгівлі — %s", NoTradeHoursToString());
+   PrintFormat("Metka: години без торгівлі — %s", HourMaskToString(g_noTrade));
+
+   if(!ParseHourList(InpWorkHours, g_work))
+   {
+      PrintFormat("Metka: не розібрав \"Години роботи\" = \"%s\". "
+                  "Формат: 0,2,7 або 7-11,15 (години 0..23).",
+                  InpWorkHours);
+      return(INIT_PARAMETERS_INCORRECT);
+   }
+   string wh = InpWorkHours;
+   StringTrimLeft(wh); StringTrimRight(wh);
+   if(StringLen(wh) == 0)
+      ArrayInitialize(g_work, true);        // порожньо = працюємо цілу добу
+   PrintFormat("Metka: години роботи — %s", HourMaskToString(g_work));
+
+   //--- які фільтри стоять саме в ЦЬОМУ екземплярі. Коли на графіку кілька
+   //    копій metka, кожна пише свій рядок — одразу видно, що налаштована
+   //    одна, а решта малюють стрілки з дефолтними (вимкненими) фільтрами.
+   PrintFormat("Metka: фільтри — тільки сильні:%s | контр-тренд блок:%s | свинг:%s | "
+               "за трендом:%s | ATR:%s (>=%d пт) | RSI:%s (A=%.0f Б=%.0f) | "
+               "ціль:%d пт | відкат:%d пт",
+               InpStrongOnly    ? "ON" : "off",
+               InpTrendFilter   ? "ON" : "off",
+               InpSwingEnabled  ? "ON" : "off",
+               InpTrendOnly     ? "ON" : "off",
+               InpATRFilter? "ON" : "off", InpATRMinPts,
+               InpRSIFiltEnabled? "ON" : "off",
+               InpRSIA, InpRSIB, InpStatTarget, InpStatPullback);
 
    lastAlertTime  = 0;
    lastDotBarTime = 0;
@@ -659,7 +710,7 @@ void OnTimer()
    if(barSec <= 0) return;
 
    // година без торгівлі — пре-сигнал мовчить
-   if(g_noTrade[(int)((barStart / 3600) % 24)])
+   if(HourOff(barStart))
    {
       ObjectDelete(0, "MetkaDotUp");
       ObjectDelete(0, "MetkaDotDn");
@@ -929,6 +980,15 @@ void OnTimer()
       if(preSell && rsi[i] <= InpRSIA) preSell = false;
    }
    if(!preBuy && !preSell) return;
+
+   //--- Фільтр ATR (той самий поріг, що й для стрілок)
+   if(InpATRFilter && InpATRMinPts > 0)
+   {
+      double aPts = atrArr[i] / _Point;
+      if(MathIsValidNumber(atrArr[i]) && atrArr[i] > 0.0 && aPts <= 1.0e10
+         && aPts < (double)InpATRMinPts)
+         return;
+   }
 
    //--- Тільки сильні (як в OnCalculate)
    if(InpStrongOnly && !(squeezed || (h[i] - l[i]) > atrArr[i] * 1.8))
@@ -1685,10 +1745,29 @@ void UpdateStatsPanel(const int rates_total, const int barLimit, const int minSt
       static string s_lastLine = "";
       int    tot = buyTotal + sellTotal;
       int    hit = buyHit + sellHit;
-      string line = StringFormat("Metka stat: %s - %s | %d sig | hit %d/%d (%.1f%%)",
+      string atrPart = "";
+      if(InpATRFilter)
+      {
+         //--- орієнтир, куди крутити поріг: який ATR зараз і середній за добу
+         double aNow = 0.0, aSum = 0.0; int aCnt = 0;
+         double abuf[];
+         int need = MathMin(1440, rates_total);
+         if(CopyBuffer(hATR, 0, 0, need, abuf) == need)
+         {
+            for(int k = 0; k < need; k++)
+               if(MathIsValidNumber(abuf[k]) && abuf[k] > 0.0 && abuf[k] < 1.0e10)
+               { aSum += abuf[k]; aCnt++; }
+            aNow = (need > 0) ? abuf[need-1] : 0.0;
+         }
+         atrPart = StringFormat(" | ATR-фільтр зрізав %d; поріг %d пт, зараз ATR %.0f пт,"
+                                " середній за добу %.0f пт",
+                                g_atrCut, InpATRMinPts, aNow / _Point,
+                                (aCnt > 0 ? aSum / aCnt / _Point : 0.0));
+      }
+      string line = StringFormat("Metka stat: %s - %s | %d sig | hit %d/%d (%.1f%%)%s",
                        TimeToString(g_statFrom, TIME_DATE|TIME_MINUTES),
                        TimeToString(g_statTo,   TIME_DATE|TIME_MINUTES),
-                       sigCount, hit, tot, tot > 0 ? 100.0 * hit / tot : 0);
+                       sigCount, hit, tot, tot > 0 ? 100.0 * hit / tot : 0, atrPart);
       if(line != s_lastLine)
       {
          s_lastLine = line;
@@ -3154,6 +3233,8 @@ int OnCalculate(const int rates_total,
    else
       start = MathMax(prev_calculated - 2, minStart);
 
+   if(start == minStart) g_atrCut = 0;   // повний прохід — рахуємо зрізані заново
+
    for(int i = start; i <= barLimit; i++)
    {
       BuyBuf[i]        = EMPTY_VALUE;
@@ -3166,7 +3247,7 @@ int OnCalculate(const int rates_total,
       StrongSellClrBuf[i] = 0;
 
       // година без торгівлі — бар очищено, метку не ставимо
-      if(g_noTrade[(int)((time[i] / 3600) % 24)])
+      if(HourOff(time[i]))
          continue;
 
       bool buySignal  = false;
@@ -3431,6 +3512,24 @@ int OnCalculate(const int rates_total,
          continue;
 
       //============================================================
+      // ФІЛЬТР ATR: стрілка лише на барі з ATR не нижче порога.
+      // На тихих барах ціль частіше не встигає спрацювати.
+      //============================================================
+      if(InpATRFilter && InpATRMinPts > 0)
+      {
+         double atrPts = atr[i] / _Point;
+         if(!MathIsValidNumber(atr[i]) || atr[i] <= 0.0 || atrPts > 1.0e10)
+         {
+            // немає ATR — фільтр мовчить, щоб не зняти всі стрілки
+         }
+         else if(atrPts < (double)InpATRMinPts)
+         {
+            g_atrCut++;
+            continue;
+         }
+      }
+
+      //============================================================
       // СИЛА СИГНАЛУ
       //============================================================
       bool isStrong = false;
@@ -3545,7 +3644,7 @@ int OnCalculate(const int rates_total,
             StrongBuyBuf[i] != EMPTY_VALUE || StrongSellBuf[i] != EMPTY_VALUE)
             continue;
 
-         if(g_noTrade[(int)((time[i] / 3600) % 24)])
+         if(HourOff(time[i]))
             continue;
 
          bool mixBuy  = (rsi[i] < InpRSIMixB);
